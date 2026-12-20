@@ -77,6 +77,7 @@ zgx-tools:
 
 app-test:
 	cargo test --locked --manifest-path $(APP_MANIFEST)
+	$(ZGX) test app/ui
 
 app-lint:
 	cargo fmt --manifest-path $(APP_MANIFEST) --all --check
