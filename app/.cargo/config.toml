@@ -1,0 +1,2 @@
+[env]
+LUAU_CXXFLAGS = "-DNDEBUG"

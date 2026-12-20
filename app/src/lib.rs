@@ -1,0 +1,11 @@
+pub mod backend;
+pub mod controller;
+pub mod diagnostics;
+pub mod fmt;
+pub mod icons;
+pub mod notify;
+mod opencode;
+pub mod prefs;
+pub mod store;
+pub mod tray;
+pub mod types;
