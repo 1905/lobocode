@@ -1,4 +1,4 @@
-fn main() {
+fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args
         .get(1)
@@ -11,5 +11,5 @@ fn main() {
             .expect("cloud runtime");
         std::process::exit(runtime.block_on(lobo_core::connection::entry(&args[2..])));
     }
-    lobocode_app::run();
+    lobocode_app::host::run()
 }

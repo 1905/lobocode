@@ -162,6 +162,12 @@ impl Controller {
             message: format!("Cannot open startup logs: {e}"),
         })
     }
+    pub fn record_host_event(&self, event: &'static str, detail: &str) {
+        self.diagnostics.write(event, None, None, Some(detail));
+    }
+    pub fn scrub(&self, text: &str) -> String {
+        self.diagnostics.scrub(text)
+    }
     fn record(&self, event: &'static str, detail: Option<&str>) {
         self.change_record(event, detail, |_| vec![]);
     }

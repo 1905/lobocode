@@ -3,6 +3,7 @@ pub mod commands;
 pub mod controller;
 pub mod diagnostics;
 pub mod fmt;
+pub mod host;
 pub mod icons;
 pub mod notify;
 mod opencode;
