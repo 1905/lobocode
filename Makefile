@@ -50,12 +50,9 @@ ZGX := app/.tools/bin/zgx
 LUAU_LSP_BIN := $(abspath app/.tools/bin/luau-lsp)
 
 mac:
-	pnpm -C app/ui install --frozen-lockfile
-	pnpm -C app/ui build
-	cd app && LOBO_VERSION=$(VERSION) LOBO_COMMIT=$(COMMIT) LOBO_DATE=$(DATE) ui/node_modules/.bin/tauri build --ci --bundles app --config '{"version":"$(APP_VERSION)"}' -- --locked
-	if [ -d $(MAC_APP) ]; then mkdir -p /tmp/trash && mv $(MAC_APP) /tmp/trash/lobocode.app.$$(date +%s); fi
+	if [ -e "$(MAC_APP)" ]; then mkdir -p /tmp/trash && mv "$(MAC_APP)" "/tmp/trash/lobocode.app.$$(date +%s)"; fi
 	mkdir -p $(BIN)
-	cp -R app/src-tauri/target/release/bundle/macos/lobocode.app $(MAC_APP)
+	LOBO_VERSION=$(VERSION) LOBO_COMMIT=$(COMMIT) LOBO_DATE=$(DATE) app/macos/build-app.sh $(MAC_APP)
 	@echo "built $(MAC_APP)"
 
 .PHONY: zgx-tools app-test app-lint app-icons app-fixtures
@@ -90,8 +87,7 @@ app-fixtures:
 
 app-icons:
 	cargo run --locked --manifest-path $(APP_MANIFEST) --example render_icons -- bin/app-renders
-	app/ui/node_modules/.bin/tauri icon bin/app-renders/icon_1024.png -o bin/app-renders/icons
-	cp bin/app-renders/icons/icon.png bin/app-renders/icons/icon.icns app/src-tauri/icons/
+	python3 macos/make_icns.py bin/app-renders/icon_1024.png app/macos/lobocode.icns
 
 # Fake-only cloud HTTP, exact prompt, and saved ownership checks. No inference.
 .PHONY: cloud-probe-test
