@@ -5,15 +5,22 @@ use crate::{
     macos,
     notify::Notifier,
     prefs::Prefs,
-    protocol::{self, Model, VIEW_SOCKET},
-    types::{AppError, Note},
+    protocol::{self, Mode, Model, VIEW_SOCKET},
+    types::AppError,
 };
-use std::{cell::Cell, future::Future, path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    path::PathBuf,
+    process::ExitCode,
+    rc::Rc,
+    sync::Arc,
+};
 use tokio::sync::watch;
-use zgx::input::Key;
+use zgx::{input::Key, theme::Appearance};
 use zgx_desktop::{
-    APPLICATION_MENU, AppMenu, AppMenuEntry, Application, MenuAccelerator, StandardItem,
-    WindowContext, WindowFactory, WindowHandle, WindowOptions,
+    APPLICATION_MENU, AppMenu, AppMenuEntry, Application, ApplicationEvent, MenuAccelerator,
+    StandardItem, WindowContext, WindowFactory, WindowHandle, WindowOptions,
 };
 use zgx_script::{Command, Message, ScriptHost, Socket, SocketRequest, Value};
 
@@ -23,9 +30,11 @@ const MENU_CLOSE_WINDOW: &str = "lobo:close-window";
 #[cfg(not(debug_assertions))]
 static UI: zgx_script::Bundle = zgx_script::include_bundle!("app");
 
-struct Silent;
-impl Notifier for Silent {
-    fn send(&self, _n: &Note) {}
+fn window_title(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Panel => "lobocode",
+        Mode::Settings => "lobocode · config",
+    }
 }
 
 pub struct ViewHub {
@@ -104,7 +113,6 @@ impl Ctx {
         window: Option<WindowHandle>,
         windows: Option<WindowFactory>,
     ) -> Rc<Ctx> {
-        let visible = window.is_some();
         Rc::new(Ctx {
             controller: Arc::clone(&core.controller),
             desktop,
@@ -112,7 +120,7 @@ impl Ctx {
             runtime,
             window,
             windows,
-            visible: Cell::new(visible),
+            visible: Cell::new(true),
             size: Cell::new(None),
         })
     }
@@ -120,9 +128,40 @@ impl Ctx {
     pub fn last_fit_size(&self) -> Option<(f64, f64)> {
         self.size.get()
     }
+
+    fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+
+    fn show(&self) {
+        if let Some(window) = self.window.as_ref() {
+            window.set_visible(true);
+            window.set_minimized(false);
+            macos::activate_app();
+            window.request_focus();
+        }
+        self.visible.set(true);
+        let mode = self.hub.current().nav.mode;
+        self.controller.panel_shown(mode == Mode::Panel);
+    }
+
+    fn hide(&self) {
+        if let Some(window) = self.window.as_ref() {
+            window.set_visible(false);
+        }
+        self.visible.set(false);
+        self.controller.panel_shown(false);
+    }
+
+    fn open_settings(&self) {
+        self.hub.update(|m| m.nav.mode = Mode::Settings);
+        if let Some(window) = self.window.as_ref() {
+            window.set_title(window_title(Mode::Settings));
+        }
+        self.show();
+    }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuitOrigin {
     Script,
@@ -174,21 +213,16 @@ async fn request_quit(ctx: Rc<Ctx>, origin: QuitOrigin) -> Result<()> {
     .await;
     match &result {
         Ok(()) => {
+            macos::approve_quit();
             if let Some(windows) = ctx.windows.as_ref() {
                 windows.quit();
             }
         }
         Err(err) => {
             if origin == QuitOrigin::Native {
-                let message = err.message.clone();
-                ctx.hub.update(|m| m.notice = Some(message));
-                if !ctx.visible.get() {
-                    ctx.visible.set(true);
-                    if let Some(window) = ctx.window.as_ref() {
-                        window.set_visible(true);
-                        window.request_focus();
-                    }
-                }
+                let notice = format!("Quit failed: {}", err.message);
+                ctx.hub.update(|m| m.notice = Some(notice));
+                ctx.show();
             }
         }
     }
@@ -246,14 +280,22 @@ pub fn register(host: &ScriptHost, ctx: Rc<Ctx>) {
     }
 
     {
-        let hub = Arc::clone(&ctx.hub);
+        let c = Rc::clone(&ctx);
         host.action("navigate", move |arg| {
             let Ok(json) = arg_json("navigate", &arg) else {
                 return;
             };
-            let current = hub.current().nav;
+            let current = c.hub.current().nav;
             if let Ok(navigated) = protocol::apply_navigate(current, &json) {
-                hub.update(|m| m.nav = navigated.nav);
+                c.hub.update(|m| m.nav = navigated.nav);
+                if navigated.nav.mode != current.mode {
+                    if let Some(window) = c.window.as_ref() {
+                        window.set_title(window_title(navigated.nav.mode));
+                    }
+                    if c.visible.get() {
+                        c.controller.panel_shown(navigated.nav.mode == Mode::Panel);
+                    }
+                }
             }
         });
     }
@@ -613,7 +655,18 @@ fn mount(host: &ScriptHost, cx: &mut WindowContext) {
     }
 }
 
+async fn watch_menu_bar(mut rx: watch::Receiver<Arc<Model>>, bar: Rc<macos::MenuBar>) {
+    loop {
+        let model = rx.borrow_and_update().clone();
+        bar.update(&model.panel);
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
 pub fn run() -> ExitCode {
+    let flags = protocol::launch_flags(&std::env::args().collect::<Vec<_>>());
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -634,20 +687,58 @@ pub fn run() -> ExitCode {
     let runtime_handle = runtime.handle().clone();
     let core = start_core(
         backend,
-        Arc::new(Silent),
+        macos::Notifications::init(),
         prefs_dir(),
         runtime_handle.clone(),
     );
+    if flags.settings {
+        core.hub.update(|m| m.nav.mode = Mode::Settings);
+    }
     let desktop: Arc<dyn Desktop> = Arc::new(macos::NativeDesktop);
-    let result = Application::new()
-        .window(WindowOptions {
-            title: "lobocode".into(),
-            width: 340.0,
-            height: 420.0,
-            resizable: false,
-            ..Default::default()
+    let initial_visible = !flags.background || flags.settings;
+    let window_options = WindowOptions {
+        title: if flags.settings {
+            "lobocode · config".into()
+        } else {
+            "lobocode".into()
+        },
+        width: if flags.settings {
+            protocol::SETTINGS_WIDTH
+        } else {
+            protocol::PANEL_WIDTH
+        },
+        height: 420.0,
+        resizable: false,
+        decorations: true,
+        visible: initial_visible,
+        frame_autosave: Some("lobocode".into()),
+        ..Default::default()
+    };
+
+    let app = match Application::new().application_id(protocol::ZGX_APP_ID) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("lobocode: application_id: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let active_ctx: Rc<RefCell<Option<Rc<Ctx>>>> = Rc::new(RefCell::new(None));
+    let reopen_ctx = Rc::clone(&active_ctx);
+
+    let result = app
+        .window(window_options)
+        .quit_on_last_window_close(false)
+        .on_application_event(move |event, _| {
+            if matches!(event, ApplicationEvent::Reopen)
+                && let Some(ctx) = reopen_ctx.borrow().as_ref()
+            {
+                ctx.show();
+            }
         })
         .run(move |cx| {
+            cx.window.set_theme(Some(Appearance::Dark));
+
             #[cfg(debug_assertions)]
             let host = {
                 let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -666,16 +757,89 @@ pub fn run() -> ExitCode {
                 err_controller.record_host_event("script_error", message);
             });
 
-            register(
-                &host,
-                Ctx::new(
-                    &core,
-                    Arc::clone(&desktop),
-                    runtime_handle.clone(),
-                    Some(cx.window.clone()),
-                    Some(cx.windows.clone()),
-                ),
+            let ctx = Ctx::new(
+                &core,
+                Arc::clone(&desktop),
+                runtime_handle.clone(),
+                Some(cx.window.clone()),
+                Some(cx.windows.clone()),
             );
+            ctx.visible.set(initial_visible);
+            core.controller
+                .panel_shown(initial_visible && core.hub.current().nav.mode == Mode::Panel);
+
+            *active_ctx.borrow_mut() = Some(Rc::clone(&ctx));
+            let clear_ctx = Rc::clone(&active_ctx);
+            cx.on_closed(move || {
+                *clear_ctx.borrow_mut() = None;
+            });
+
+            let hide_ctx = Rc::clone(&ctx);
+            cx.on_close_requested(move || {
+                hide_ctx.hide();
+                false
+            });
+
+            let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            macos::Notifications::install_delegate(Arc::new(move || {
+                let _ = notify_tx.send(());
+            }));
+            let notify_ctx = Rc::clone(&ctx);
+            cx.tasks.spawn(async move {
+                while notify_rx.recv().await.is_some() {
+                    notify_ctx.show();
+                }
+            });
+
+            let menu_tasks = cx.tasks.clone();
+            if let Some(bar) = macos::MenuBar::install(macos::MenuActions {
+                show: {
+                    let c = Rc::clone(&ctx);
+                    Rc::new(move || c.show())
+                },
+                hide: {
+                    let c = Rc::clone(&ctx);
+                    Rc::new(move || c.hide())
+                },
+                is_visible: {
+                    let c = Rc::clone(&ctx);
+                    Rc::new(move || c.is_visible())
+                },
+                settings: {
+                    let c = Rc::clone(&ctx);
+                    Rc::new(move || c.open_settings())
+                },
+                quit: {
+                    let c = Rc::clone(&ctx);
+                    Rc::new(move || {
+                        let c = Rc::clone(&c);
+                        menu_tasks.spawn(async move {
+                            let _ = request_quit(c, QuitOrigin::Native).await;
+                        });
+                    })
+                },
+            })
+            .map(Rc::new)
+            {
+                bar.update(&core.hub.current().panel);
+                cx.tasks
+                    .spawn(watch_menu_bar(core.hub.subscribe(), Rc::clone(&bar)));
+                cx.on_closed(move || drop(bar));
+            }
+
+            let quit_tasks = cx.tasks.clone();
+            let quit_ctx = Rc::clone(&ctx);
+            if let Err(msg) = macos::install_terminate_hook(Rc::new(move || {
+                let c = Rc::clone(&quit_ctx);
+                quit_tasks.spawn(async move {
+                    let _ = request_quit(c, QuitOrigin::Native).await;
+                });
+            })) {
+                eprintln!("lobocode: terminate hook: {msg}");
+                core.controller.record_host_event("quit_hook_failed", msg);
+            }
+
+            register(&host, ctx);
             if let Err(e) = host.reload() {
                 eprintln!(
                     "lobocode: reload: {}",
@@ -700,7 +864,13 @@ pub fn run() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Note;
     use lobo_core::clock::SystemClock;
+
+    struct Silent;
+    impl Notifier for Silent {
+        fn send(&self, _n: &Note) {}
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn record_host_event_scrubs_post_startup_secret() {
