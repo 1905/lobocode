@@ -392,7 +392,7 @@
         <label class="field"
           ><span>pod image</span><input
             aria-label="pod image"
-            placeholder="ghcr.io/1905/lobocode:latest-qwen38-q6"
+            placeholder="ghcr.io/1905/lobocode:latest-qwen4-q4"
             bind:value={fields.plain.LOBO_IMAGE}
             disabled={saving}
             spellcheck="false"

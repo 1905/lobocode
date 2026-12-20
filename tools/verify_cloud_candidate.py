@@ -26,7 +26,7 @@ CONFIG_TYPES = {
     "application/vnd.docker.container.image.v1+json",
 }
 SOURCE = "https://github.com/1905/lobocode"
-MODEL = "qwen38-q6"
+MODEL = "qwen4-q4"
 
 
 class InvalidCandidate(ValueError):
@@ -225,7 +225,7 @@ def self_test():
         other = json.loads(json.dumps(config))
         other["config"]["Labels"]["org.opencontainers.image.source"] = forked
         metadata, digest = prepare(other)
-        assert verify(layout, metadata, source_sha, digest, source=forked)["immutable_tag"] == "sha-" + "a" * 12 + "-qwen38-q6"
+        assert verify(layout, metadata, source_sha, digest, source=forked)["immutable_tag"] == "sha-" + "a" * 12 + "-qwen4-q4"
         checks += 1
         rejected(lambda: verify(layout, metadata, source_sha, digest))
         metadata, digest = prepare(config)

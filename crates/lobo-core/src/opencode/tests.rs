@@ -8,7 +8,7 @@ use std::{
 fn binding() -> Binding {
     Binding {
         provider: "lobo".into(),
-        model_alias: "qwen3.8-27b-abliterated-q6".into(),
+        model_alias: "qwen4-35b-a3b-abliterated-q4".into(),
         context: 32768,
         endpoint: "http://127.0.0.1:8933/v1".into(),
         api_key: "test-secret-never-in-errors".into(),
@@ -101,7 +101,7 @@ fn patch_rejects_duplicate_decoded_keys_and_wrong_containers_without_secrets() {
         r#"{"provider":[]}"#,
         r#"{"provider":{"lobo":null}}"#,
         r#"{"provider":{"lobo":{"options":false}}}"#,
-        r#"{"provider":{"lobo":{"models":{"qwen3.8-27b-abliterated-q6":[]}}}}"#,
+        r#"{"provider":{"lobo":{"models":{"qwen4-35b-a3b-abliterated-q4":[]}}}}"#,
         r#"{"agent":{"lobo":"bad"}}"#,
         "[]",
         "null",
@@ -126,11 +126,11 @@ fn contexts_and_output_limits_follow_binding() {
         let mut b = binding();
         b.context = context;
         b.provider = "lobo".into();
-        b.model_alias = "qwen3.8-27b-abliterated-q6".into();
+        b.model_alias = "qwen4-35b-a3b-abliterated-q4".into();
         let result = patch_config("{}", &b, "{file:/private/key}", true).unwrap();
         assert!(result.contains(&format!("\"context\":{context}")));
         assert!(result.contains(&format!("\"output\":{}", context.min(8192))));
-        assert!(result.contains("lobo/qwen3.8-27b-abliterated-q6"));
+        assert!(result.contains("lobo/qwen4-35b-a3b-abliterated-q4"));
     }
 }
 

@@ -29,9 +29,8 @@ pub fn clean_env() -> Vec<(String, String)> {
 // Speculative decoding: drafts come from the model's MTP head and from n-grams
 // already in the context. llama-server keeps a draft token only when the target
 // samples the same token, so output quality does not change.
-// 5 won the 2026-10-31 RTX 5090 sweep with ngram-mod on code, long-doc and
-// tool-call workloads (2.6-9x over off); 3 is ~15% faster on free prose only.
-pub const MTP_DRAFT_MAX: u32 = 5;
+// 2 is the recommended default for Qwen4-35B-A3B MTP (depth 3+ is slower).
+pub const MTP_DRAFT_MAX: u32 = 2;
 pub const NGRAM_MATCH: u32 = 24;
 pub const NGRAM_MIN: u32 = 48;
 pub const NGRAM_MAX: u32 = 64;
@@ -104,12 +103,13 @@ pub struct LlamaArgs {
     pub port: u16,
     pub ctx: i64,
     pub spec: Spec,
+    pub engram_offload: bool,
 }
 impl LlamaArgs {
     pub fn to_args(&self) -> Vec<String> {
         let port = self.port.to_string();
         let ctx = self.ctx.to_string();
-        [
+        let mut args: Vec<String> = [
             "-m",
             &self.model_path,
             "--alias",
@@ -131,15 +131,28 @@ impl LlamaArgs {
             "--cache-type-v",
             "q8_0",
             "--jinja",
-            "--reasoning",
-            "off",
             "--metrics",
             "--no-webui",
         ]
         .into_iter()
         .map(String::from)
-        .chain(self.spec.args())
-        .collect()
+        .collect();
+        if self.engram_offload {
+            args.extend(
+                [
+                    "--load-mode",
+                    "mmap",
+                    "--lazy-mode",
+                    "on",
+                    "-ot",
+                    "per_layer_token_embd=CPU",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
+        }
+        args.extend(self.spec.args());
+        args
     }
 }
 pub fn last_line(s: &str) -> String {
@@ -266,7 +279,7 @@ mod tests {
     }
     #[test]
     fn llama_args() {
-        let m = lobo_proto::catalog::get("qwen38-q6").unwrap();
+        let m = lobo_proto::catalog::get("qwen4-q4").unwrap();
         let path = format!("/models/{}", m.file);
         assert_eq!(
             LlamaArgs {
@@ -276,6 +289,7 @@ mod tests {
                 port: 8080,
                 ctx: 65536,
                 spec: Spec::Off,
+                engram_offload: false,
             }
             .to_args(),
             [
@@ -300,12 +314,28 @@ mod tests {
                 "--cache-type-v",
                 "q8_0",
                 "--jinja",
-                "--reasoning",
-                "off",
                 "--metrics",
                 "--no-webui"
             ]
         );
+        let with_engram = LlamaArgs {
+            model_path: path,
+            alias: m.alias.clone(),
+            host: "127.0.0.1".into(),
+            port: 8080,
+            ctx: 65536,
+            spec: Spec::Off,
+            engram_offload: true,
+        }
+        .to_args();
+        assert!(with_engram.ends_with(&[
+            "--load-mode".into(),
+            "mmap".into(),
+            "--lazy-mode".into(),
+            "on".into(),
+            "-ot".into(),
+            "per_layer_token_embd=CPU".into(),
+        ]));
     }
     #[test]
     fn spec_args() {
@@ -352,6 +382,7 @@ mod tests {
             port: 8080,
             ctx: 65536,
             spec,
+            engram_offload: false,
         };
         let mut want = args(Spec::Off).to_args();
         want.extend(Spec::MtpNgram.args());

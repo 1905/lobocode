@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, ffi::OsString, path::PathBuf, time::Duration};
     bin_name = "lobo",
     disable_version_flag = true,
     args_override_self = true,
-    about = "Rent an RTX 5090 and serve Qwen3.8-27B"
+    about = "Rent an RTX 5090 and serve Qwen4-35B-A3B"
 )]
 pub struct Cli {
     #[arg(

@@ -233,7 +233,7 @@ impl Laptop {
 /// Saved retired IDs migrate in memory. Explicit selections use catalog validation.
 fn saved_model(model: &str) -> &str {
     match model {
-        "q6" | "q8" => lobo_proto::DEFAULT_MODEL,
+        "q6" | "q8" | "qwen38-q6" => lobo_proto::DEFAULT_MODEL,
         _ => model,
     }
 }

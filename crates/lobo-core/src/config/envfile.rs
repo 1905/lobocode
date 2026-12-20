@@ -204,7 +204,7 @@ mod tests {
         save(&p, &ctx).unwrap();
         assert_eq!(
             std::fs::read_to_string(&p).unwrap(),
-            "# keep\nLOBO_CTX=32768\nLOBO_IMAGE=ghcr.io/sandquattro/lobocode:latest-qwen38-q6\n"
+            "# keep\nLOBO_CTX=32768\nLOBO_IMAGE=ghcr.io/sandquattro/lobocode:latest-qwen4-q4\n"
         );
         std::fs::write(&p, "LOBO_IMAGE_REPO=sandquattro/lobocode\n").unwrap();
         save(&p, &BTreeMap::from([("LOBO_IMAGE".into(), String::new())])).unwrap();
@@ -367,14 +367,14 @@ mod tests {
         save(&p, &set).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.starts_with(HEADER));
-        assert!(text.ends_with("LOBO_MODEL=qwen38-q6\n"));
+        assert!(text.ends_with("LOBO_MODEL=qwen4-q4\n"));
         assert!(!text.contains("LOBO_LOCAL_PORT"));
         assert!(!text.contains("LOBO_WEIGHTS_DIR"));
         std::fs::write(&p, "\n\n").unwrap();
         save(&p, &set).unwrap();
         assert_eq!(
             std::fs::read_to_string(&p).unwrap(),
-            "\nLOBO_MODEL=qwen38-q6\n"
+            "\nLOBO_MODEL=qwen4-q4\n"
         );
     }
 
@@ -388,7 +388,7 @@ mod tests {
             save(&p, &BTreeMap::from([("LOBO_CTX".into(), "32768".into())])).unwrap();
             assert_eq!(
                 std::fs::read_to_string(&p).unwrap(),
-                format!("{preserved}LOBO_MODEL=qwen38-q6\nLOBO_CTX=32768\n")
+                format!("{preserved}LOBO_MODEL=qwen4-q4\nLOBO_CTX=32768\n")
             );
             assert_eq!(values(&p).unwrap()["LOBO_PROVIDER"], "local");
         }

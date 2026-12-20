@@ -160,14 +160,14 @@ fn defaults_accept_every_catalog_id() {
     let l = Laptop::from_values(&[("LOBO_MODEL".into(), "q4".into())].into());
     assert_eq!(
         defaults_partial(&l).1["LOBO_MODEL"],
-        "want qwen38-q6, got \"q4\""
+        "want qwen4-q4, got \"q4\""
     );
 }
 #[test]
 fn image_defaults_to_upstream_and_derives_legacy_repository() {
     assert_eq!(
         Laptop::default().image(),
-        "ghcr.io/1905/lobocode:latest-qwen38-q6"
+        "ghcr.io/1905/lobocode:latest-qwen4-q4"
     );
     for v in [
         "SandQuattro/lobocode",
@@ -177,7 +177,7 @@ fn image_defaults_to_upstream_and_derives_legacy_repository() {
         let l = Laptop::from_values(&[("LOBO_IMAGE_REPO".into(), v.into())].into());
         assert_eq!(
             l.image(),
-            "ghcr.io/sandquattro/lobocode:latest-qwen38-q6",
+            "ghcr.io/sandquattro/lobocode:latest-qwen4-q4",
             "{v:?}"
         );
     }
@@ -259,7 +259,7 @@ fn model_base_url_default_override_and_validation() {
 fn defaults_parse_and_reject() {
     let l = Laptop {
         provider: "vast".into(),
-        model: "qwen38-q6".into(),
+        model: "qwen4-q4".into(),
         cloud: "community".into(),
         ctx: "32768".into(),
         min_mbps: "200".into(),
@@ -270,7 +270,7 @@ fn defaults_parse_and_reject() {
         l.defaults().unwrap(),
         Defaults {
             provider: "vast".into(),
-            model: "qwen38-q6".into(),
+            model: "qwen4-q4".into(),
             cloud: "community".into(),
             ctx: 32768,
             min_mbps: 200,
@@ -312,11 +312,11 @@ fn defaults_cloud_port() {
 #[test]
 fn defaults_partial_keeps_good_fields() {
     let (d, bad) = defaults_partial(&Laptop {
-        model: "qwen38-q6".into(),
+        model: "qwen4-q4".into(),
         ctx: "100".into(),
         ..Default::default()
     });
-    assert_eq!(d.model, "qwen38-q6");
+    assert_eq!(d.model, "qwen4-q4");
     assert_eq!(d.ctx, 0);
     assert_eq!(bad.keys().collect::<Vec<_>>(), ["LOBO_CTX"]);
 }
@@ -373,7 +373,7 @@ fn loose_mode_bits() {
 fn image_repo_rejects_malformed_values() {
     for v in [
         "https://ghcr.io/sandquattro/lobocode",
-        "sandquattro/lobocode:latest-qwen38-q6",
+        "sandquattro/lobocode:latest-qwen4-q4",
         "ghcr.io/",
         "lobocode",
     ] {
@@ -401,7 +401,7 @@ fn image_repo_rejects_malformed_values() {
 
 #[test]
 fn saved_retired_selections_migrate_without_rewriting_config_or_user_files() {
-    for model in ["q6", "q8"] {
+    for model in ["q6", "q8", "qwen38-q6"] {
         for (keys, provider) in [
             ("RUNPOD_API_KEY=rp\n", "runpod"),
             ("VASTAI_API_KEY=vk\n", "vast"),
@@ -432,7 +432,7 @@ fn saved_retired_selections_migrate_without_rewriting_config_or_user_files() {
 
 #[test]
 fn defaults_migrate_legacy_in_memory_selections() {
-    for model in ["q6", "q8"] {
+    for model in ["q6", "q8", "qwen38-q6"] {
         let l = Laptop {
             model: model.into(),
             provider: "local".into(),

@@ -1,10 +1,10 @@
 # lobocode
 
-Run **Qwen3.8-27B abliterated** (huihui-ai, Q6_K) on a rented RunPod or Vast GPU from the standalone Mac app. Get an OpenAI-compatible API through a private SSH connection. Local inference is not supported.
+Run **Qwen4-35B-A3B abliterated** (huihui-ai, Unsloth `UD-Q4_K_XL`) on a rented RunPod or Vast GPU from the standalone Mac app. Get an OpenAI-compatible API through a private SSH connection. Local inference is not supported.
 
 **Mac app 0.2.5:** cloud-only, standalone, Apple Silicon. [Download the DMG](https://github.com/1905/lobocode/releases/download/app-v0.2.5/lobocode.dmg). The optional CLI 0.2.0 (Rust) installs through Homebrew: `brew install 1905/tap/lobo`. Screenshots with performance numbers show sample data, not benchmark results.
 
-The only supported model is `qwen38-q6` (huihui-ai Qwen3.8-27B abliterated, Q6_K). It runs only on a rented RunPod or Vast GPU. The app, the Rust CLI and its configuration form accept no other model and no local run. Each new start resolves the latest public `latest-qwen38-q6` image. The thin image downloads verified weights at boot. Broader telemetry acceptance remains pending.
+The only supported model is `qwen4-q4` (huihui-ai Qwen4-35B-A3B abliterated, Unsloth `UD-Q4_K_XL`: 24.7 GB MoE+MTP weights in VRAM + 11.5 GB Engram table offloaded via mmap/lazy-mode). It runs only on a rented RunPod or Vast GPU. The app, the Rust CLI and its configuration form accept no other model and no local run. Each new start resolves the latest public `latest-qwen4-q4` image. The thin image downloads verified weights at boot. Broader telemetry acceptance remains pending.
 
 <p align="center">
   <img src="assets/panel_boot.png" width="340" alt="booting: rent, image pull, private connection, GPU check and verified model download">
@@ -24,7 +24,7 @@ With the optional CLI (`brew install 1905/tap/lobo`):
 
 ```sh
 lobo config       # configure provider and API keys
-lobo up           # start qwen38-q6 on RunPod or Vast
+lobo up           # start qwen4-q4 on RunPod or Vast
 lobo status       # inspect the running GPU
 lobo down         # deletes all lobo instances on configured providers
 ```
@@ -139,11 +139,11 @@ The optional CLI retains its separate export command: `lobo gen-api-key` writes 
 
 The GPU image contains the agent, inference runtime and SSH server. The only build target is `thin`, which is also the default. Model weights download at startup. Retired Q6/Q8 image packaging and shard loaders are removed.
 
-The model list comes from `crates/lobo-proto/catalog.json`. The catalog contains only `qwen38-q6` (huihui-ai Qwen3.8-27B abliterated, Q6_K). The default image is `ghcr.io/1905/lobocode:latest-qwen38-q6`. To test another build, set `LOBO_IMAGE` (Settings → Defaults → pod image) to `ghcr.io/<owner>/<name>:<tag>` or `ghcr.io/<owner>/<name>@sha256:<digest>`; an empty value restores the default. A tag that the registry does not resolve fails the start with `cannot resolve GPU image <image>` before any rental. An old `LOBO_IMAGE_REPO=<owner>/<name>` still selects `ghcr.io/<owner>/<name>:latest-qwen38-q6`; the next save from Settings replaces it with `LOBO_IMAGE`.
+The model list comes from `crates/lobo-proto/catalog.json`. The catalog contains only `qwen4-q4` (huihui-ai Qwen4-35B-A3B abliterated, Unsloth `UD-Q4_K_XL`). The default image is `ghcr.io/1905/lobocode:latest-qwen4-q4`. To test another build, set `LOBO_IMAGE` (Settings → Defaults → pod image) to `ghcr.io/<owner>/<name>:<tag>` or `ghcr.io/<owner>/<name>@sha256:<digest>`; an empty value restores the default. A tag that the registry does not resolve fails the start with `cannot resolve GPU image <image>` before any rental. An old `LOBO_IMAGE_REPO=<owner>/<name>` still selects `ghcr.io/<owner>/<name>:latest-qwen4-q4`; the next save from Settings replaces it with `LOBO_IMAGE`.
 
 The app resolves the tag again before each new start. The provider receives `ghcr.io/<owner>/<name>@sha256:<digest>`, by default `ghcr.io/1905/lobocode@sha256:<digest>`. It may reuse identical layers, but cannot substitute an older image digest. A digest reference is passed through without a registry request.
 
-`qwen38-q6` runs from a thin image (Dockerfile target `thin`) without weights and downloads its 22,430,999,840-byte GGUF as 84 content-addressed 256 MiB chunks from `{LOBO_MODEL_BASE_URL}/models/{sha256}/{nnn}`, by default `https://models.stealthcopilot.io`. A project contributor operates that CDN. If the CDN fails or is too slow, the agent downloads the same byte ranges from the original file on Hugging Face (`https://huggingface.co/<repo>/resolve/main/<file>`). The agent verifies the SHA-256 of every chunk from either source against the table pinned in the catalog. That table was checked against the complete Hugging Face file on October 26, 2026. It starts 4 parallel streams, adds 4 per 5 s window while aggregate throughput rises by at least 10 %, and stops at the cap from the control plane (default 32). A stream that is far slower than the rest restarts once per chunk. The hidden `--conns` option overrides the cap; values below 2 are rejected. The slow-host check (`LOBO_MIN_MBPS`) uses the rate over the last 5 s before the 20 s check. No user needs a token to download.
+`qwen4-q4` runs from a thin image (Dockerfile target `thin`) without weights and downloads its two GGUF shards (24.72 GB MoE+MTP shard in VRAM + 11.52 GB Engram shard offloaded to CPU/SSD via `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`, 36.24 GB total). When per-chunk hashes are pinned in the catalog, the agent downloads 256 MiB chunks from `{LOBO_MODEL_BASE_URL}/models/{sha256}/{nnn}` with Hugging Face byte-range fallback; otherwise it downloads parallel byte ranges directly from Hugging Face (`https://huggingface.co/<repo>/resolve/main/<file>`) and verifies the complete SHA-256 of each shard against the catalog. It starts 4 parallel streams, adds 4 per 5 s window while aggregate throughput rises by at least 10 %, and stops at the cap from the control plane (default 32). A stream that is far slower than the rest restarts once per chunk. The hidden `--conns` option overrides the cap; values below 2 are rejected. The slow-host check (`LOBO_MIN_MBPS`) uses the rate over the last 5 s before the 20 s check. No user needs a token to download.
 
 Chunk publication uses the hidden command `lobo publish-model <ID> --file <PATH>` on the authorized Linux build host with the owner's R2 credentials. Pin the resulting hashes in `crates/lobo-proto/catalog.json`. Before publishing a thin image, check that all chunks are available and verify the first and last chunk hashes. Build Dockerfile target `thin`, smoke-test its agent and SSH runtime, then promote its verified digest to `latest-<id>`. Never promote a thin image to the legacy `latest-q6` or `latest-q8` tags. The `qwen38-q6` chunks were published by the contributor; this repository holds no R2 secrets for them.
 
@@ -157,7 +157,7 @@ The agent starts `llama-server` with speculative decoding: the MTP head of the G
 
 Normal starts ignore old `LOBO_POD_IMAGE`, bucket and model-source settings. The obsolete `--release`, `--source` and debug `--ssh` options return an error before rental.
 
-The image pull transfers the runtime, then the agent downloads 22.4 GB of model chunks. The default startup limit is 40 minutes. A host that cannot start the container within 30 minutes is removed; this covers the image pull. The chunk download runs after the container starts and falls under the 40-minute limit. Cancellation also removes the owned instance.
+The image pull transfers the runtime, then the agent downloads 36.2 GB of model shards. The default startup limit is 40 minutes. A host that cannot start the container within 30 minutes is removed; this covers the image pull. The model download runs after the container starts and falls under the 40-minute limit. Cancellation also removes the owned instance.
 
 A new GPU host may need to download every image layer and model chunk. Cached layers or chunks are not guaranteed.
 

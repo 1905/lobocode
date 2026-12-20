@@ -1,6 +1,6 @@
 {
   "cloudType": "SECURE",
-  "containerDiskInGb": 60,
+  "containerDiskInGb": 80,
   "dockerEntrypoint": [
     "bash",
     "-c"

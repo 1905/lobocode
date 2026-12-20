@@ -230,12 +230,12 @@ mod tests {
         let s = WizardState::new(BTreeMap::new());
         assert_eq!(
             (&*s.api_key, &*s.provider, &*s.model, &*s.cloud),
-            ("new", "runpod", "qwen38-q6", "secure")
+            ("new", "runpod", "qwen4-q4", "secure")
         );
         let key = new_api_key();
         assert!(key.starts_with("sk-"));
         assert_eq!(key.len(), 51);
-        for model in ["q6", "q8", "qwen38-q6"] {
+        for model in ["q6", "q8", "qwen4-q4"] {
             let old = cur(&[
                 ("LOBO_PROVIDER", "local"),
                 ("VASTAI_API_KEY", "key"),
@@ -245,7 +245,7 @@ mod tests {
             ]);
             let s = WizardState::new(old);
             assert_eq!(s.provider, "vast");
-            assert_eq!(s.model, "qwen38-q6");
+            assert_eq!(s.model, "qwen4-q4");
             assert!(!s.result("").contains_key("LOBO_LOCAL_PORT"));
             assert!(!s.result("").contains_key("LOBO_WEIGHTS_DIR"));
         }

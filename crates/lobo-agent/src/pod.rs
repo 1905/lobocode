@@ -54,7 +54,7 @@ impl GpuCheckCfg {
         Self {
             llama_bin: LLAMA_BIN.into(),
             model_id: model.id.clone(),
-            min_free_mib: catalog::min_free_mib(model.size) + spec.extra_vram_mib(),
+            min_free_mib: catalog::min_free_mib(model.vram_bytes()) + spec.extra_vram_mib(),
             give_up_after: Duration::from_secs(180),
             retry_every: Duration::from_secs(10),
             try_timeout: Duration::from_secs(60),
@@ -269,6 +269,177 @@ impl Download for ModelDownload {
         ).await
     }
 }
+pub struct FileDownload {
+    pub urls: Vec<String>,
+    pub dst: PathBuf,
+    pub size: i64,
+    pub sha: String,
+    pub chunk_sha: Vec<String>,
+    pub make_source: MakeSource,
+}
+
+pub struct MultiFileDownload {
+    pub files: Vec<FileDownload>,
+    pub conns: usize,
+    pub min_mbps: f64,
+    pub slow_check_after: Duration,
+}
+
+impl MultiFileDownload {
+    pub fn conns_for(&self, url: &str) -> usize {
+        if url.starts_with("ssh://") {
+            self.conns.min(SSH_MAX_CONNS)
+        } else {
+            self.conns
+        }
+    }
+}
+
+#[async_trait]
+impl Download for MultiFileDownload {
+    async fn run(
+        &self,
+        cancel: CancellationToken,
+        on_progress: &(dyn Fn(DownloadProgress) + Sync),
+    ) -> Result<()> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let total_bytes: i64 = self.files.iter().map(|f| f.size).sum();
+        let overall_start = Instant::now();
+        let mut completed_bytes: i64 = 0;
+        let last_source = Mutex::new(String::new());
+        let mut deferred_verify = Vec::new();
+        for f in &self.files {
+            if let Some(parent) = f.dst.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            let verify_inline = f.urls.len() > 1 && f.chunk_sha.is_empty();
+            if f.chunk_sha.is_empty() && !verify_inline {
+                deferred_verify.push(f);
+            }
+            let base = completed_bytes;
+            let last_source = &last_source;
+            download_any(
+                &cancel,
+                &f.urls,
+                |i, url| {
+                    let cancel = &cancel;
+                    async move {
+                        let source = (f.make_source)(&url)?;
+                        let child = cancel.child_token();
+                        let _guard = child.clone().drop_guard();
+                        let start = Instant::now();
+                        let redacted = redact_url(&url);
+                        let gate = Mutex::new(SlowGate::new(
+                            self.slow_check_after,
+                            self.min_mbps,
+                            redacted.clone(),
+                        ));
+                        let cause = Mutex::new(None);
+                        let received = Arc::new(AtomicI64::new(0));
+                        let progress = |mut dp: DownloadProgress| {
+                            if i > 0 {
+                                dp.source = redacted.clone();
+                                *last_source.lock().unwrap() = redacted.clone();
+                            }
+                            let bytes = dp.bytes.max(received.load(Ordering::Relaxed));
+                            let agg_bytes = (base + dp.bytes).min(total_bytes);
+                            let mut reported = dp;
+                            reported.bytes = agg_bytes;
+                            reported.total = total_bytes;
+                            // Reserve the final bytes==total completion event until every shard is done.
+                            if reported.bytes == total_bytes && !reported.verifying {
+                                reported.bytes = total_bytes.saturating_sub(1);
+                            }
+                            on_progress(reported);
+                            if let Some(error) =
+                                gate.lock().unwrap().observe(start.elapsed(), bytes)
+                            {
+                                *cause.lock().unwrap() = Some(error);
+                                child.cancel();
+                            }
+                        };
+                        let result = if verify_inline {
+                            crate::download::download_parallel_counted(
+                                child.clone(),
+                                source.as_ref(),
+                                &f.dst,
+                                f.size,
+                                &f.sha,
+                                &f.chunk_sha,
+                                self.conns_for(&url),
+                                received.clone(),
+                                Some(&progress),
+                            )
+                            .await
+                        } else {
+                            crate::download::download_parallel_unverified(
+                                child.clone(),
+                                source.as_ref(),
+                                &f.dst,
+                                f.size,
+                                &f.sha,
+                                &f.chunk_sha,
+                                self.conns_for(&url),
+                                received.clone(),
+                                Some(&progress),
+                            )
+                            .await
+                        };
+                        if cancel.is_cancelled() {
+                            return Err(Error::Cancelled);
+                        }
+                        if let Some(error) = cause.into_inner().unwrap() {
+                            return Err(Error::msg(error));
+                        }
+                        result
+                    }
+                },
+                |error, next| {
+                    tracing::warn!(service="lobo-agent", error=%error, next=%redact_url(next), "source failed, switching");
+                },
+            )
+            .await?;
+            completed_bytes += f.size;
+        }
+        let download_mbps =
+            total_bytes as f64 / overall_start.elapsed().as_secs_f64().max(1e-9) / 1e6;
+        if !deferred_verify.is_empty() {
+            let verify_total: i64 = deferred_verify.iter().map(|f| f.size).sum();
+            let mut verified_base: i64 = 0;
+            for f in deferred_verify {
+                let base = verified_base;
+                let progress = |mut dp: DownloadProgress| {
+                    dp.bytes = (base + dp.bytes).min(verify_total);
+                    dp.total = verify_total;
+                    on_progress(dp);
+                };
+                let got =
+                    crate::download::hash_file(cancel.clone(), &f.dst, f.size, Some(&progress))
+                        .await?;
+                if got != f.sha {
+                    tokio::fs::rename(&f.dst, format!("{}.bad", f.dst.display())).await?;
+                    return Err(Error::msg(format!(
+                        "download {}: sha256 {got}, want {}",
+                        f.dst.display(),
+                        f.sha
+                    )));
+                }
+                verified_base += f.size;
+            }
+        }
+        on_progress(DownloadProgress {
+            bytes: total_bytes,
+            total: total_bytes,
+            mbps: download_mbps,
+            verifying: false,
+            source: last_source.into_inner().unwrap(),
+        });
+        Ok(())
+    }
+}
+
 pub fn tunnel_env(clean: &[(String, String)], token: &str) -> Vec<(String, String)> {
     let mut env = clean.to_vec();
     env.push(("TUNNEL_TOKEN".into(), token.into()));
@@ -409,8 +580,7 @@ pub async fn run(get: &(dyn Fn(&str) -> Option<String> + Sync), logs: LogSource)
     let clean = process::clean_env();
     let life = CancellationToken::new();
     let _guard = life.clone().drop_guard();
-    // The CDN serves chunk objects; Hugging Face serves byte ranges of the same file.
-    let (cdn, hf) = (model.url(&cfg.model_base_url), model.hf_url());
+    // The CDN serves chunk objects when chunk hashes are pinned; Hugging Face serves byte ranges.
     let api = self_api(
         &cfg.provider,
         &cfg.runpod_pod_id,
@@ -420,17 +590,37 @@ pub async fn run(get: &(dyn Fn(&str) -> Option<String> + Sync), logs: LogSource)
     )
     .ok_or_else(|| Error::msg("invalid provider instance credentials"))?;
     let model_path = PathBuf::from(MODEL_DIR).join(&model.file);
-    let download = Arc::new(ModelDownload {
-        urls: vec![cdn, hf.clone()],
-        dst: model_path.clone(),
-        size: model.size,
-        sha: model.sha256.clone(),
-        chunk_sha: model.chunk_sha.clone(),
+    let files: Vec<FileDownload> = model
+        .files()
+        .into_iter()
+        .map(|f| {
+            let hf = f.hf_url(&model.repo);
+            let urls = if f.chunk_sha.is_empty() {
+                vec![hf.clone()]
+            } else {
+                vec![f.url(&cfg.model_base_url), hf.clone()]
+            };
+            FileDownload {
+                urls,
+                dst: PathBuf::from(MODEL_DIR).join(&f.file),
+                size: f.size,
+                sha: f.sha256,
+                chunk_sha: f.chunk_sha,
+                make_source: chunks_or_ranges(hf, f.size),
+            }
+        })
+        .collect();
+    let download = Arc::new(MultiFileDownload {
+        files,
         conns: cfg.dl_conns,
         min_mbps: cfg.min_mbps as f64,
         slow_check_after: SLOW_CHECK_AFTER,
-        make_source: chunks_or_ranges(hf, model.size),
     });
+    let initial_source = if model.chunk_sha.is_empty() {
+        redact_url(&model.hf_url())
+    } else {
+        redact_url(&cfg.model_base_url)
+    };
     let d = Deps {
         tunnel: if cfg.connection == "ssh" {
             Arc::new(PrivateConnection)
@@ -459,6 +649,7 @@ pub async fn run(get: &(dyn Fn(&str) -> Option<String> + Sync), logs: LogSource)
                 port: 8080,
                 ctx: cfg.ctx,
                 spec: cfg.spec,
+                engram_offload: model.engram_offload,
             },
             api_key: cfg.lobo_api_key.clone(),
             env: clean,
@@ -478,7 +669,7 @@ pub async fn run(get: &(dyn Fn(&str) -> Option<String> + Sync), logs: LogSource)
     };
     let mut timings = boot_timings(get);
     timings.download_conns = cfg.dl_conns as i64;
-    timings.download_source = redact_url(&cfg.model_base_url);
+    timings.download_source = initial_source;
     let idle = Duration::from_secs(
         (cfg.idle_min as u64)
             .checked_mul(60)
@@ -637,7 +828,7 @@ mod tests {
     }
     fn gpu_cfg(bin: PathBuf) -> GpuCheckCfg {
         let mut c = GpuCheckCfg::pod(
-            catalog::get("qwen38-q6").unwrap(),
+            catalog::get("qwen4-q4").unwrap(),
             Spec::Off,
             vec![("PATH".into(), "/bin:/usr/bin".into())],
             Arc::new(LogRing::new(100)),
@@ -753,7 +944,7 @@ mod tests {
     #[test]
     fn gpu_check_defaults_are_3min_10s_1min() {
         let c = GpuCheckCfg::pod(
-            catalog::get("qwen38-q6").unwrap(),
+            catalog::get("qwen4-q4").unwrap(),
             Spec::Off,
             vec![],
             Arc::new(LogRing::new(1)),
@@ -766,23 +957,23 @@ mod tests {
                 Duration::from_secs(60)
             )
         );
-        assert_eq!(c.min_free_mib, 23951);
+        assert_eq!(c.min_free_mib, 26133);
     }
     #[test]
     fn gpu_check_reserves_vram_for_mtp() {
         let need = |spec| {
             GpuCheckCfg::pod(
-                catalog::get("qwen38-q6").unwrap(),
+                catalog::get("qwen4-q4").unwrap(),
                 spec,
                 vec![],
                 Arc::new(LogRing::new(1)),
             )
             .min_free_mib
         };
-        assert_eq!(need(Spec::Off), 23951);
-        assert_eq!(need(Spec::Ngram), 23951);
-        assert_eq!(need(Spec::Mtp), 25487);
-        assert_eq!(need(Spec::MtpNgram), 25487);
+        assert_eq!(need(Spec::Off), 26133);
+        assert_eq!(need(Spec::Ngram), 26133);
+        assert_eq!(need(Spec::Mtp), 27669);
+        assert_eq!(need(Spec::MtpNgram), 27669);
     }
     #[tokio::test]
     async fn gpu_check_retries_until_cuda0() {
@@ -850,7 +1041,67 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             e.to_string(),
-            "only 20000 MiB VRAM free, qwen38-q6 needs 23951 MiB"
+            "only 20000 MiB VRAM free, qwen4-q4 needs 26133 MiB"
+        );
+    }
+    #[tokio::test]
+    async fn multi_file_download_fetches_and_verifies_all_shards() {
+        let chunk = 64 << 10;
+        let b1 = data(2 * chunk + 19);
+        let b2 = data(chunk + 7);
+        let s1 = RangeServer::new(b1.clone(), Fault::Normal).await;
+        let s2 = RangeServer::new(b2.clone(), Fault::Normal).await;
+        let dir = tempfile::tempdir().unwrap();
+        let d1 = dir.path().join("sub/m-00001-of-00002.gguf");
+        let d2 = dir.path().join("sub/m-00002-of-00002.gguf");
+        let dl = MultiFileDownload {
+            files: vec![
+                FileDownload {
+                    urls: vec![s1.url.clone()],
+                    dst: d1.clone(),
+                    size: b1.len() as i64,
+                    sha: hex::encode(Sha256::digest(&*b1)),
+                    chunk_sha: vec![],
+                    make_source: chunks_or_ranges(s1.url.clone(), b1.len() as i64),
+                },
+                FileDownload {
+                    urls: vec![s2.url.clone()],
+                    dst: d2.clone(),
+                    size: b2.len() as i64,
+                    sha: hex::encode(Sha256::digest(&*b2)),
+                    chunk_sha: vec![],
+                    make_source: chunks_or_ranges(s2.url.clone(), b2.len() as i64),
+                },
+            ],
+            conns: 2,
+            min_mbps: 0.0,
+            slow_check_after: Duration::from_secs(60),
+        };
+        let events = Mutex::new(Vec::new());
+        let tuning = crate::download::Tuning {
+            chunk: chunk as i64,
+            ..Default::default()
+        };
+        within(
+            Duration::from_secs(10),
+            crate::download::with_tuning(
+                tuning,
+                dl.run(CancellationToken::new(), &|p| {
+                    events.lock().unwrap().push(p);
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&d1).unwrap(), *b1);
+        assert_eq!(std::fs::read(&d2).unwrap(), *b2);
+        let events = events.into_inner().unwrap();
+        let total = (b1.len() + b2.len()) as i64;
+        assert!(events.iter().any(|e| e.verifying && e.total == total));
+        let last = events.last().unwrap();
+        assert_eq!(
+            (last.bytes, last.total, last.verifying),
+            (total, total, false)
         );
     }
     #[test]

@@ -519,7 +519,7 @@ mod tests {
         assert_eq!(shown.values["LOBO_PROVIDER"], "runpod");
         assert_eq!(
             shown.values["LOBO_IMAGE"],
-            "ghcr.io/1905/lobocode:latest-qwen38-q6"
+            "ghcr.io/1905/lobocode:latest-qwen4-q4"
         );
         assert_eq!(std::fs::read(&backend.path).unwrap(), original);
         let cfg = cloud_config(config::load_laptop(&backend.path).unwrap());

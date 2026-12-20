@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One direct RunPod qwen38-q6 diagnostic through its existing private SSH tunnel.
+"""One direct RunPod qwen4-q4 diagnostic through its existing private SSH tunnel.
 
 Exactly 47,000 synthetic input tokens, at most 32 output, context 65,536.
 This tool never rents, starts, stops, retries, reads provider credentials for use,
@@ -65,7 +65,7 @@ def private_file(path, optional=False):
 
 
 class CloudRuntime:
-    model = "qwen38-q6"
+    model = "qwen4-q4"
 
     def __init__(self, config, instance, boot, image):
         receipt(instance, boot, image)
@@ -181,7 +181,7 @@ def main(argv=None):
         harness = CloudHarness(runtime, http)
         harness.run()
         bounded.write_evidence(args.evidence_dir, harness.summary())
-        print("passed: one 47000-input-token direct RunPod qwen38-q6 request", flush=True)
+        print("passed: one 47000-input-token direct RunPod qwen4-q4 request", flush=True)
         return 0
     except bounded.Blocked as error:
         category = error.category
@@ -290,7 +290,7 @@ def self_test():
                                 "self_test_port")
                 if path == "/api/status":
                     return {"stage": "ready", "boot_id": self.remote_boot,
-                            "model": "qwen38-q6", "ctx": same.CONTEXT_TOKENS}
+                            "model": "qwen4-q4", "ctx": same.CONTEXT_TOKENS}
                 if path == "/api/version":
                     return {"git_sha": "abcdef123456"}
                 if path == "/v1/models":
@@ -329,7 +329,7 @@ def self_test():
                         "self_test_privacy")
     expect("expected_boot_invalid", lambda: receipt(instance, "bad", image))
     expect("expected_instance_invalid", lambda: receipt("../bad", boot, image))
-    expect("expected_image_invalid", lambda: receipt(instance, boot, "ghcr.io/1905/lobocode:latest-qwen38-q6"))
+    expect("expected_image_invalid", lambda: receipt(instance, boot, "ghcr.io/1905/lobocode:latest-qwen4-q4"))
     print("passed: cloud saved-connection identity, privacy, expiry and file-change checks")
     return 0
 

@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn request_defaults_and_explicit_values() {
         let cfg = Laptop {
-            model: "qwen38-q6".into(),
+            model: "qwen4-q4".into(),
             ctx: "8192".into(),
             idle_min: "10".into(),
             max_hours: "2".into(),
@@ -143,7 +143,7 @@ mod tests {
                 defaults.model.as_str(),
                 defaults.cloud.as_str()
             ),
-            ("runpod", "qwen38-q6", "secure")
+            ("runpod", "qwen4-q4", "secure")
         );
         assert_eq!(
             (defaults.ctx, defaults.idle_min, defaults.min_mbps),
@@ -155,7 +155,7 @@ mod tests {
             ..cfg
         };
         let request = lobo_proto::UpRequest {
-            model: Some("qwen38-q6".into()),
+            model: Some("qwen4-q4".into()),
             ctx: Some(4096),
             ..Default::default()
         };

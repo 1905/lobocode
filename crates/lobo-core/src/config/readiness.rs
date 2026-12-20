@@ -169,9 +169,9 @@ mod tests {
 
     #[test]
     fn explicit_model_and_provider_selections_reject_retired_values() {
-        for model in ["q6", "q8", "unknown"] {
+        for model in ["q6", "q8", "qwen38-q6", "unknown"] {
             let set = BTreeMap::from([("LOBO_MODEL".into(), model.into())]);
-            assert!(validate_set(&set).unwrap_err().contains("valid: qwen38-q6"));
+            assert!(validate_set(&set).unwrap_err().contains("valid: qwen4-q4"));
         }
         for provider in ["local", "unknown"] {
             let set = BTreeMap::from([("LOBO_PROVIDER".into(), provider.into())]);

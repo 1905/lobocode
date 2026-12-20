@@ -92,7 +92,7 @@ pub fn build_create_payload(o: &CreateOpts, cloud: &str, min_download_mbps: f64)
     let mut payload = json!({
         "name": POD_NAME, "imageName": o.image, "gpuTypeIds": [GPU_TYPE], "gpuCount": 1,
         "cloudType": if cloud.is_empty() {"SECURE"} else {cloud},
-        "containerDiskInGb": 60, "volumeInGb": 0, "ports": ports,
+        "containerDiskInGb": 80, "volumeInGb": 0, "ports": ports,
         "dockerEntrypoint": ["bash", "-c"], "dockerStartCmd": [start], "env": env,
     });
     if min_download_mbps > 0.0 {

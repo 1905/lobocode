@@ -201,7 +201,7 @@ mod tests {
                 )
                 .mount(&server)
                 .await;
-            Mock::given(path("/v2/1905/lobocode/manifests/latest-qwen38-q6"))
+            Mock::given(path("/v2/1905/lobocode/manifests/latest-qwen4-q4"))
                 .and(header("Authorization", "Bearer anonymous"))
                 .and(|r: &wiremock::Request| r.headers.get("cache-control").is_some_and(|h| {
                     h.to_str().is_ok_and(|v| v.contains("no-cache") && v.contains("no-store"))
@@ -216,7 +216,7 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            let result = client.latest("qwen38-q6").await;
+            let result = client.latest("qwen4-q4").await;
             if n == 2 {
                 assert!(result.is_err());
             } else {
@@ -240,7 +240,7 @@ mod tests {
             )
             .mount(&server)
             .await;
-        Mock::given(path("/v2/1905/lobocode/manifests/latest-qwen38-q6"))
+        Mock::given(path("/v2/1905/lobocode/manifests/latest-qwen4-q4"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("Docker-Content-Digest", "sha256:bad")
@@ -250,7 +250,7 @@ mod tests {
             .await;
         assert!(
             client
-                .latest("qwen38-q6")
+                .latest("qwen4-q4")
                 .await
                 .unwrap_err()
                 .to_string()
@@ -272,7 +272,7 @@ mod tests {
             )
             .mount(&server)
             .await;
-        Mock::given(path("/v2/1905/lobocode/manifests/latest-qwen38-q6"))
+        Mock::given(path("/v2/1905/lobocode/manifests/latest-qwen4-q4"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({"schemaVersion":2,"layers":[]})),
@@ -281,7 +281,7 @@ mod tests {
             .await;
         assert!(
             client
-                .latest("qwen38-q6")
+                .latest("qwen4-q4")
                 .await
                 .unwrap_err()
                 .to_string()
@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn parses_tag_and_digest_references() {
         let digest = format!("sha256:{}", "a".repeat(64));
-        assert_eq!(default_image(), "ghcr.io/1905/lobocode:latest-qwen38-q6");
+        assert_eq!(default_image(), "ghcr.io/1905/lobocode:latest-qwen4-q4");
         assert_eq!(
             ImageRef::parse(" ghcr.io/SandQuattro/lobocode:test-Q5_K.1 ").unwrap(),
             ImageRef {
@@ -308,10 +308,10 @@ mod tests {
         );
         for bad in [
             "",
-            "docker.io/1905/lobocode:latest-qwen38-q6",
-            "1905/lobocode:latest-qwen38-q6",
+            "docker.io/1905/lobocode:latest-qwen4-q4",
+            "1905/lobocode:latest-qwen4-q4",
             "ghcr.io/1905/lobocode",
-            "ghcr.io/lobocode:latest-qwen38-q6",
+            "ghcr.io/lobocode:latest-qwen4-q4",
             "ghcr.io/1905/lobocode:",
             "ghcr.io/1905/lobocode:.tag",
             "ghcr.io/1905//lobocode:tag",
@@ -332,7 +332,7 @@ mod tests {
             ..PublicImages::new(&image)
         };
         assert_eq!(
-            client.latest("qwen38-q6").await.unwrap(),
+            client.latest("qwen4-q4").await.unwrap(),
             format!("ghcr.io/sandquattro/lobocode@sha256:{}", "b".repeat(64))
         );
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -342,9 +342,9 @@ mod tests {
         let server = MockServer::start().await;
         let client = PublicImages {
             base: server.uri(),
-            ..PublicImages::new("docker.io/1905/lobocode:latest-qwen38-q6")
+            ..PublicImages::new("docker.io/1905/lobocode:latest-qwen4-q4")
         };
-        let err = client.latest("qwen38-q6").await.unwrap_err().to_string();
+        let err = client.latest("qwen4-q4").await.unwrap_err().to_string();
         assert!(err.contains("LOBO_IMAGE"), "{err}");
         assert!(server.received_requests().await.unwrap().is_empty());
     }
@@ -372,7 +372,7 @@ mod tests {
             .await;
         assert!(
             client
-                .latest("qwen38-q6")
+                .latest("qwen4-q4")
                 .await
                 .unwrap()
                 .starts_with("ghcr.io/sandquattro/lobocode@sha256:")
@@ -391,11 +391,11 @@ mod tests {
             )
             .mount(&server)
             .await;
-        Mock::given(path("/v2/1905/lobocode/manifests/latest-qwen38-q6"))
+        Mock::given(path("/v2/1905/lobocode/manifests/latest-qwen4-q4"))
             .respond_with(ResponseTemplate::new(404))
             .mount(&server)
             .await;
-        let err = client.latest("qwen38-q6").await.unwrap_err().to_string();
+        let err = client.latest("qwen4-q4").await.unwrap_err().to_string();
         assert!(
             err.contains("HTTP 404") && err.contains("no GPU was rented"),
             "{err}"

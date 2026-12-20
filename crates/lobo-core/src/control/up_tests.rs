@@ -197,7 +197,7 @@ async fn up_baked_image_uses_builtin_defaults() {
         let o = &s.created[0].opts;
         assert_eq!(
             (o.model.as_str(), o.ctx, o.idle_min),
-            ("qwen38-q6", 65536, 30)
+            ("qwen4-q4", 65536, 30)
         );
         assert_eq!(
             o.expires_at,
@@ -208,7 +208,7 @@ async fn up_baked_image_uses_builtin_defaults() {
         assert_eq!(
             o.image,
             if from_config {
-                "public-image-qwen38-q6@sha256:fixture"
+                "public-image-qwen4-q4@sha256:fixture"
             } else {
                 "baked"
             }
@@ -224,7 +224,7 @@ async fn up_overrides() {
     collect(
         d,
         UpOpts {
-            model: "qwen38-q6".into(),
+            model: "qwen4-q4".into(),
             ctx: 4096,
             idle_min: 7,
             max_life: Duration::from_secs(3600),
@@ -239,7 +239,7 @@ async fn up_overrides() {
     let o = &s.created[0].opts;
     assert_eq!(
         (o.model.as_str(), o.ctx, o.idle_min, o.cloud.as_str()),
-        ("qwen38-q6", 4096, 7, "secure")
+        ("qwen4-q4", 4096, 7, "secure")
     );
 }
 #[tokio::test]
@@ -760,7 +760,7 @@ async fn up_ignores_private_sources_and_never_forwards_their_secrets() {
     ] {
         assert!(payload.contains("exec /lobo/start"));
         assert!(payload.contains("LOBO_MODEL_BASE_URL"));
-        assert!(payload.contains("public-image-qwen38-q6@sha256:fixture"));
+        assert!(payload.contains("public-image-qwen4-q4@sha256:fixture"));
         for forbidden in [
             "secret-runpod",
             "secret-vast",
@@ -828,7 +828,7 @@ struct ChangingImages(AtomicUsize);
 #[async_trait]
 impl crate::images::ImageResolver for ChangingImages {
     async fn latest(&self, model: &str) -> Result<String> {
-        assert_eq!(model, "qwen38-q6");
+        assert_eq!(model, "qwen4-q4");
         let n = self.0.fetch_add(1, Ordering::SeqCst);
         if n == 2 {
             Err(Error::Other("registry unavailable".into()))
@@ -847,7 +847,7 @@ async fn each_new_start_resolves_again_and_registry_failure_never_rents() {
         let result = collect(
             d.clone(),
             UpOpts {
-                model: "qwen38-q6".into(),
+                model: "qwen4-q4".into(),
                 ..Default::default()
             },
         )

@@ -612,6 +612,63 @@ pub async fn download_parallel_counted(
     received: Arc<AtomicI64>,
     on_progress: Progress<'_>,
 ) -> Result<()> {
+    download_parallel_inner(
+        cancel,
+        src,
+        dst,
+        size,
+        sha,
+        chunk_sha,
+        conns,
+        received,
+        true,
+        on_progress,
+    )
+    .await
+}
+
+/// Like `download_parallel_counted`, but skips the trailing whole-file hash when
+/// `chunk_sha` is empty so a multi-shard downloader can verify every shard in one pass.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_parallel_unverified(
+    cancel: CancellationToken,
+    src: &dyn Source,
+    dst: &Path,
+    size: i64,
+    sha: &str,
+    chunk_sha: &[String],
+    conns: usize,
+    received: Arc<AtomicI64>,
+    on_progress: Progress<'_>,
+) -> Result<()> {
+    download_parallel_inner(
+        cancel,
+        src,
+        dst,
+        size,
+        sha,
+        chunk_sha,
+        conns,
+        received,
+        false,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_parallel_inner(
+    cancel: CancellationToken,
+    src: &dyn Source,
+    dst: &Path,
+    size: i64,
+    sha: &str,
+    chunk_sha: &[String],
+    conns: usize,
+    received: Arc<AtomicI64>,
+    verify_whole: bool,
+    on_progress: Progress<'_>,
+) -> Result<()> {
     if conns <= 1 {
         return download(cancel, src, dst, sha, on_progress).await;
     }
@@ -654,7 +711,7 @@ pub async fn download_parallel_counted(
     }
     report.n = size;
     let download_mbps = size as f64 / report.start.elapsed().as_secs_f64().max(1e-9) / 1e6;
-    if chunk_sha.is_empty() {
+    if verify_whole && chunk_sha.is_empty() {
         let got = hash_file(cancel.clone(), dst, size, on_progress).await?;
         if got != sha {
             tokio::fs::rename(dst, format!("{}.bad", dst.display())).await?;

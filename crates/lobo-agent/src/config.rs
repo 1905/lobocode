@@ -178,7 +178,7 @@ mod tests {
         [
             ("LOBO_API_KEY", "api"),
             ("CF_TUNNEL_TOKEN", "tunnel"),
-            ("LOBO_MODEL", "qwen38-q6"),
+            ("LOBO_MODEL", "qwen4-q4"),
             ("LOBO_MODEL_BASE_URL", "https://models.example"),
             ("LOBO_DL_CONNS", "32"),
             ("RUNPOD_POD_ID", "pod"),

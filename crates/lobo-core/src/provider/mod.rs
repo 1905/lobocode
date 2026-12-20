@@ -83,7 +83,7 @@ pub(crate) fn fixture_opts() -> CreateOpts {
         model_url: "https://b/m.gguf".into(),
         lobo_api_key: "sk".into(),
         cf_tunnel_token: "tok".into(),
-        model: "qwen38-q6".into(),
+        model: "qwen4-q4".into(),
         ctx: 8192,
         idle_min: 30,
         expires_at: "2026-09-23T22:00:00Z".parse().unwrap(),

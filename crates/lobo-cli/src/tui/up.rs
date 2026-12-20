@@ -82,7 +82,7 @@ pub fn render_up(s: &UpState, spin: &str) -> Text<'static> {
     let mut lines = vec![
         Line::from(vec![
             span("lobo up", TITLE),
-            dim("  ·  Qwen3.8-27B on a rented RTX 5090"),
+            dim("  ·  Qwen4-35B-A3B on a rented RTX 5090"),
         ]),
         Line::default(),
     ];
