@@ -10,10 +10,15 @@ use crate::{
 };
 use std::{cell::Cell, future::Future, path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 use tokio::sync::watch;
-use zgx_desktop::{Application, WindowContext, WindowFactory, WindowHandle, WindowOptions};
-use zgx_script::{Message, ScriptHost, Socket, SocketRequest, Value};
+use zgx::input::Key;
+use zgx_desktop::{
+    APPLICATION_MENU, AppMenu, AppMenuEntry, Application, MenuAccelerator, StandardItem,
+    WindowContext, WindowFactory, WindowHandle, WindowOptions,
+};
+use zgx_script::{Command, Message, ScriptHost, Socket, SocketRequest, Value};
 
 const ENTRY: &str = "app.luau";
+const MENU_CLOSE_WINDOW: &str = "lobo:close-window";
 
 #[cfg(not(debug_assertions))]
 static UI: zgx_script::Bundle = zgx_script::include_bundle!("app");
@@ -498,6 +503,78 @@ pub fn prefs_dir() -> Option<PathBuf> {
     })
 }
 
+fn build_menus(commands: &[Command]) -> Vec<AppMenu> {
+    let script_menus = zgx_run::menus(commands);
+    let mut app_entries = Vec::new();
+    let mut file_entries = Vec::new();
+    let mut extra_menus = Vec::new();
+
+    for menu in script_menus {
+        if menu.label == APPLICATION_MENU {
+            app_entries.extend(menu.entries);
+        } else if menu.label == "File" {
+            file_entries.extend(menu.entries);
+        } else {
+            extra_menus.push(menu);
+        }
+    }
+
+    if !file_entries.is_empty() {
+        file_entries.push(AppMenuEntry::Separator);
+    }
+    file_entries.push(
+        AppMenuEntry::item("Close Window", MENU_CLOSE_WINDOW)
+            .accelerator(MenuAccelerator::primary(Key::Character("w".into()))),
+    );
+
+    let mut menus = vec![
+        AppMenu::new(APPLICATION_MENU, app_entries),
+        AppMenu::new("File", file_entries),
+        AppMenu::new(
+            "Edit",
+            [
+                AppMenuEntry::Standard(StandardItem::Undo),
+                AppMenuEntry::Standard(StandardItem::Redo),
+                AppMenuEntry::Separator,
+                AppMenuEntry::Standard(StandardItem::Cut),
+                AppMenuEntry::Standard(StandardItem::Copy),
+                AppMenuEntry::Standard(StandardItem::Paste),
+                AppMenuEntry::Standard(StandardItem::SelectAll),
+            ],
+        ),
+    ];
+    menus.extend(extra_menus);
+    menus
+}
+
+fn serve_commands(host: &ScriptHost, cx: &mut WindowContext) -> zgx::reactive::Effect {
+    let (commands, reserved) = (host.commands(), host.reserved_keys());
+    let windows = cx.windows.clone();
+    let follow = cx.ui.runtime.effect(move || {
+        let menus = build_menus(&commands.get());
+        if let Err(error) = windows.set_menus(menus) {
+            eprintln!("lobocode: menus: {error}");
+        }
+        let keys = reserved
+            .get()
+            .iter()
+            .filter_map(|key| zgx_run::accelerator(key))
+            .collect();
+        if let Err(error) = windows.set_reserved_shortcuts(keys) {
+            eprintln!("lobocode: reserved shortcuts: {error}");
+        }
+    });
+    let (run, window) = (host.clone(), cx.window.clone());
+    cx.on_menu_action(move |action| {
+        if action.0 == MENU_CLOSE_WINDOW {
+            window.request_close();
+        } else {
+            run.run_command(&action.0);
+        }
+    });
+    follow
+}
+
 fn mount(host: &ScriptHost, cx: &mut WindowContext) {
     #[cfg(feature = "devtools")]
     {
@@ -605,6 +682,8 @@ pub fn run() -> ExitCode {
                     core.controller.scrub(&e.to_string())
                 );
             }
+            let menus_follow = serve_commands(&host, cx);
+            cx.on_closed(move || drop(menus_follow));
             #[cfg(debug_assertions)]
             cx.tasks
                 .spawn(host.watch(std::time::Duration::from_millis(250)));

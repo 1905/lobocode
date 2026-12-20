@@ -8,8 +8,12 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Command,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use zgx_script::{ScriptHost, Value, testing::TestApp};
@@ -207,10 +211,25 @@ fn probe(
     (app.text("result"), app.text("message"))
 }
 
-#[allow(dead_code)]
 fn resize(app: &TestApp, w: f32, h: f32) {
     app.ui.scene.borrow_mut().resize(w, h);
     app.frames(1);
+}
+
+fn find_state(app: &TestApp, name: &str) -> Option<Value> {
+    let suffix = format!("::{name}");
+    app.host
+        .states()
+        .into_iter()
+        .find(|(n, _)| n == name || n.ends_with(&suffix))
+        .map(|(_, v)| v)
+}
+
+fn state_bool(app: &TestApp, name: &str) -> Option<bool> {
+    match find_state(app, name)? {
+        Value::Bool(b) => Some(b),
+        _ => None,
+    }
 }
 
 #[test]
@@ -398,4 +417,266 @@ fn copy_api_key_requires_ready_runtime() {
         "expected FakeDesktop calls to be empty, got {:?}",
         desktop.calls.lock().unwrap()
     );
+}
+
+#[test]
+fn settings_save_writes_cloud_config() {
+    let f = fresh_fixture();
+    let desktop = Arc::new(FakeDesktop::default());
+    let (mut app, _core, _ctx) = mount(&f, desktop);
+    resize(&app, 520.0, 900.0);
+
+    assert!(
+        app.wait_until(|app| app.shown("setup")),
+        "expected setup button to be shown; error={:?}",
+        app.error()
+    );
+    app.click("setup");
+
+    let expected_config = f.config.display().to_string();
+    assert!(
+        app.wait_until(|app| app.shown("config-path") && app.text("config-path") == expected_config),
+        "expected config-path to settle to {expected_config:?}; error={:?}",
+        app.error()
+    );
+    assert!(
+        app.wait_until(|app| {
+            app.shown("tab-cloud")
+                && app.text("tab-cloud") == "Cloud"
+                && app.shown("tab-defaults")
+                && app.text("tab-defaults") == "Defaults"
+                && app.shown("tab-clients")
+                && app.text("tab-clients") == "Clients"
+        }),
+        "expected settings tabs Cloud/Defaults/Clients"
+    );
+
+    app.click("tab-defaults");
+    assert!(
+        app.wait_until(|app| app.shown("field-LOBO_CTX")),
+        "expected field-LOBO_CTX to show on Defaults tab"
+    );
+    app.fill("field-LOBO_CTX", "16384");
+    app.click("save");
+
+    assert!(
+        app.wait_until(|app| app.shown("status") && app.text("status").contains("saved")),
+        "expected status to contain 'saved', got {:?}; error={:?}",
+        app.find("status").map(|_| app.text("status")),
+        app.error()
+    );
+
+    let saved = fs::read_to_string(&f.config).expect("read saved config.env");
+    let lines: Vec<&str> = saved.lines().collect();
+    assert!(
+        lines.iter().any(|l| l.starts_with("LOBO_API_KEY=sk-")),
+        "expected LOBO_API_KEY=sk- line in:\n{saved}"
+    );
+    assert!(
+        lines.contains(&"LOBO_CTX=16384"),
+        "expected LOBO_CTX=16384 line in:\n{saved}"
+    );
+    assert!(
+        lines.contains(&"LOBO_CONNECTION=ssh"),
+        "expected LOBO_CONNECTION=ssh line in:\n{saved}"
+    );
+    let mode = fs::metadata(&f.config)
+        .expect("config.env metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn clients_picker_checks_the_chosen_file() {
+    let env_dir = tempfile::tempdir().expect("env tempdir");
+    let xdg = env_dir.path().join("xdg");
+    let home = env_dir.path().join("home");
+    fs::create_dir_all(&xdg).expect("create xdg");
+    fs::create_dir_all(&home).expect("create home");
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let output = Command::new(exe)
+        .args([
+            "--exact",
+            "clients_picker_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("HOME", &home)
+        .output()
+        .expect("spawn clients_picker_child");
+
+    assert!(
+        output.status.success(),
+        "clients_picker_child failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[ignore]
+#[test]
+fn clients_picker_child() {
+    let f = fresh_fixture();
+    let txt = f.root.path().join("opencode.txt");
+    let jsonc = f.root.path().join("opencode.jsonc");
+    fs::write(&txt, "not json\n").expect("write opencode.txt");
+    fs::write(&jsonc, "{}\n").expect("write opencode.jsonc");
+
+    let core = host::start_core(
+        Arc::new(CoreBackend::new(f.config.clone()).expect("backend")),
+        Arc::new(Quiet),
+        Some(f.prefs_dir.clone()),
+        f.runtime.handle().clone(),
+    );
+    let desktop = Arc::new(FakeDesktop::default());
+    let ctx = host::Ctx::new(&core, desktop, f.runtime.handle().clone(), None, None);
+    let mut app = TestApp::with_desktop(|rt| {
+        let h = ScriptHost::new(rt, concat!(env!("CARGO_MANIFEST_DIR"), "/ui/app.luau"));
+        host::register(&h, ctx);
+        h
+    });
+    resize(&app, 520.0, 900.0);
+
+    assert!(
+        app.wait_until(|app| app.shown("setup")),
+        "expected setup button"
+    );
+    app.click("setup");
+    assert!(
+        app.wait_until(|app| app.shown("tab-clients")),
+        "expected tab-clients"
+    );
+    app.click("tab-clients");
+    assert!(
+        app.wait_until(|app| app.shown("clients-choose")),
+        "expected clients-choose"
+    );
+
+    app.desktop.as_ref().unwrap().pick([txt.clone()]);
+    app.click("clients-choose");
+    assert!(
+        app.wait_until(|app| {
+            app.shown("clients-error")
+                && app.text("clients-error")
+                    == "Choose an absolute JSON or JSONC configuration path."
+        }),
+        "expected invalid extension error, state={:?}",
+        find_state(&app, "clients")
+    );
+
+    let expected_path = jsonc.display().to_string();
+    app.desktop.as_ref().unwrap().pick([jsonc.clone()]);
+    app.click("clients-choose");
+    assert!(
+        app.wait_until(|app| {
+            if !app.shown("clients-path") || app.text("clients-path") != expected_path {
+                return false;
+            }
+            let Some(state) = find_state(app, "clients") else {
+                return false;
+            };
+            let busy = matches!(state.field("busy"), Some(Value::Bool(false)));
+            let refreshing = matches!(state.field("refreshing"), Some(Value::Bool(false)));
+            let info_path =
+                state
+                    .field("info")
+                    .and_then(|i| i.field("path"))
+                    .and_then(|p| match p {
+                        Value::Str(s) => Some(s.as_ref()),
+                        _ => None,
+                    });
+            busy && refreshing && info_path == Some(expected_path.as_str())
+        }),
+        "expected clients state to settle for {expected_path:?}, got {:?}",
+        find_state(&app, "clients")
+    );
+
+    let state = find_state(&app, "clients").expect("clients state");
+    assert_eq!(
+        state.field("info").and_then(|i| i.field("path")),
+        Some(&Value::Str(expected_path.into()))
+    );
+    assert_eq!(state.field("busy"), Some(&Value::Bool(false)));
+    assert_eq!(state.field("refreshing"), Some(&Value::Bool(false)));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn unmounting_settings_during_save_does_not_strand_saving() {
+    let f = fresh_fixture();
+    let core = host::start_core(
+        Arc::new(CoreBackend::new(f.config.clone()).expect("backend")),
+        Arc::new(Quiet),
+        Some(f.prefs_dir.clone()),
+        f.runtime.handle().clone(),
+    );
+    let desktop = Arc::new(FakeDesktop::default());
+    let ctx = host::Ctx::new(&core, desktop, f.runtime.handle().clone(), None, None);
+
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let save_entered = Arc::new(AtomicBool::new(false));
+    let gate_action = Arc::clone(&gate);
+    let entered_action = Arc::clone(&save_entered);
+
+    let mut app = TestApp::new(|rt| {
+        let h = ScriptHost::new(rt, concat!(env!("CARGO_MANIFEST_DIR"), "/ui/app.luau"));
+        host::register(&h, ctx);
+        h.replace_async_action("config_save", move |_| {
+            let gate = Arc::clone(&gate_action);
+            let entered = Arc::clone(&entered_action);
+            async move {
+                entered.store(true, Ordering::SeqCst);
+                gate.notified().await;
+                Ok(Value::record([("ok", Value::Bool(true))]))
+            }
+        });
+        h
+    });
+    resize(&app, 520.0, 900.0);
+
+    assert!(app.wait_until(|app| app.shown("setup")), "expected setup");
+    app.click("setup");
+    let expected_config = f.config.display().to_string();
+    assert!(
+        app.wait_until(|app| app.shown("config-path") && app.text("config-path") == expected_config),
+        "expected config-path to settle"
+    );
+
+    app.fill("field-LOBO_CLOUD_PORT", "8934");
+    app.click("save");
+
+    assert!(
+        app.wait_until(|app| {
+            save_entered.load(Ordering::SeqCst) && state_bool(app, "saving") == Some(true)
+        }),
+        "expected config_save to be pending with saving == true"
+    );
+
+    app.click("back");
+    assert!(
+        app.wait_until(|app| !app.shown("settings") && app.shown("panel")),
+        "expected settings to unmount and panel to show"
+    );
+
+    gate.notify_waiters();
+
+    assert!(
+        app.wait_until(|app| state_bool(app, "saving") == Some(false)),
+        "expected root-scoped save task to finish and clear saving while unmounted"
+    );
+
+    app.click("setup");
+    assert!(
+        app.wait_until(|app| app.shown("status") && app.text("status").contains("saved")),
+        "expected saved status after returning to settings, got {:?}",
+        app.find("status").map(|_| app.text("status"))
+    );
+    assert_eq!(state_bool(&app, "saving"), Some(false));
+    assert_eq!(app.error(), None);
 }

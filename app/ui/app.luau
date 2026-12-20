@@ -3,13 +3,20 @@
 local theme = require("./lib/theme")
 local host = require("./lib/host")
 local view_lib = require("./lib/view")
+local clients_lib = require("./lib/clients")
 local panel_view = require("./panel/panel")
+local settings_view = require("./settings/settings")
+local clients_view = require("./settings/clients")
 
 type View = view_lib.View
 
 local view: State<View?> = ui.state("view", nil :: View?)
 local now_s: State<number> = ui.state("now_s", os.time())
 local panel_error: State<string> = ui.state("panel_error", "")
+
+local last_runtime_key: string? = nil
+local was_in_settings = false
+local was_in_clients = false
 
 ui.every(1000, function()
 	now_s:set(os.time())
@@ -21,6 +28,63 @@ ui.socket("app://view", {
 		view:set(m :: View)
 	end,
 })
+
+ui.effect(function()
+	local v = view:get()
+	if v == nil then
+		was_in_settings = false
+		was_in_clients = false
+		return
+	end
+	local mode = if v.nav ~= nil and type(v.nav.mode) == "string" then v.nav.mode else "panel"
+	local tab = if v.nav ~= nil and type(v.nav.tab) == "string" then v.nav.tab else "cloud"
+	local in_settings = mode == "settings"
+	local in_clients = in_settings and tab == "clients"
+
+	local next_key = clients_lib.runtime_key(v.panel)
+	local key_changed = false
+	if last_runtime_key == nil then
+		last_runtime_key = next_key
+	elseif next_key ~= last_runtime_key then
+		last_runtime_key = next_key
+		key_changed = true
+	end
+
+	if in_settings and not was_in_settings then
+		settings_view.ensure_loaded()
+	end
+	was_in_settings = in_settings
+
+	if key_changed then
+		clients_view.invalidate(in_clients)
+	elseif in_clients and not was_in_clients then
+		clients_view.enter_tab()
+	end
+	was_in_clients = in_clients
+end)
+
+ui.command {
+	id = "settings",
+	title = "Settings…",
+	menu = "Application",
+	key = "cmd+,",
+	run = function()
+		ui.invoke("navigate", { mode = "settings" })
+	end,
+}
+
+ui.command {
+	id = "save",
+	title = "Save",
+	menu = "File",
+	key = "cmd+s",
+	run = function()
+		local v = view:peek()
+		if v ~= nil and v.nav ~= nil and v.nav.mode == "settings" and v.nav.tab ~= "clients" then
+			settings_view.save_now()
+		end
+	end,
+}
 
 local function run_async(name: string)
 	ui.task(function()
@@ -65,6 +129,9 @@ return ui.column {
 				run_async("start")
 				return true
 			end
+		elseif mode == "settings" and e.key == "Escape" then
+			ui.invoke("navigate", { mode = "panel" })
+			return true
 		end
 		return nil
 	end,
@@ -89,18 +156,8 @@ return ui.column {
 					}
 				end,
 				settings = function(): Node
-					return ui.column {
-						id = "settings",
-						w_full = true,
-						p = 14,
-						gap = 10,
-						bg = theme.bg,
-						ui.text {
-							"settings",
-							literal = true,
-							color = theme.dim,
-							text_size = theme.size.md,
-						},
+					return settings_view.render {
+						view = view,
 					}
 				end,
 			})
