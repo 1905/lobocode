@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod fmt;
 pub mod host;
 pub mod icons;
+mod macos;
 pub mod notify;
 mod opencode;
 pub mod prefs;

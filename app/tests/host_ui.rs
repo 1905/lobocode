@@ -151,7 +151,6 @@ fn legacy_fixture() -> Fixture {
     build_fixture(true)
 }
 
-#[allow(dead_code)]
 fn fresh_fixture() -> Fixture {
     build_fixture(false)
 }
@@ -371,5 +370,32 @@ fn rejected_async_action_maps_to_app_error() {
         app.text("message").contains("boom"),
         "expected message to contain 'boom', got {:?}",
         app.text("message")
+    );
+}
+
+#[test]
+fn copy_api_key_requires_ready_runtime() {
+    let f = fresh_fixture();
+    let core = host::start_core(
+        Arc::new(CoreBackend::new(f.config.clone()).expect("backend")),
+        Arc::new(Quiet),
+        Some(f.prefs_dir.clone()),
+        f.runtime.handle().clone(),
+    );
+
+    let desktop = Arc::new(FakeDesktop::default());
+    let (result, _message) = probe(
+        &core,
+        f.runtime.handle().clone(),
+        Arc::clone(&desktop),
+        "copy_api_key",
+        "null",
+    );
+
+    assert_eq!(result, "false:ownership");
+    assert!(
+        desktop.calls.lock().unwrap().is_empty(),
+        "expected FakeDesktop calls to be empty, got {:?}",
+        desktop.calls.lock().unwrap()
     );
 }

@@ -2,6 +2,7 @@
 
 local theme = require("../lib/theme")
 local host = require("../lib/host")
+local settings = require("../lib/settings")
 local view_lib = require("../lib/view")
 local bracket_button = require("../widgets/bracket_button")
 local bracket_picker = require("../widgets/bracket_picker")
@@ -15,25 +16,6 @@ export type Props = {
 	error: State<string>,
 }
 
-local CLOUD_PROVIDERS: { [string]: boolean } = {
-	runpod = true,
-	vast = true,
-	lium = true,
-}
-
-local function cloud_providers(list: { string }?): { string }
-	local out: { string } = {}
-	if type(list) ~= "table" then
-		return out
-	end
-	for _, name in list do
-		if CLOUD_PROVIDERS[name] then
-			table.insert(out, name)
-		end
-	end
-	return out
-end
-
 return function(props: Props): Node
 	local function panel(): any
 		local v = props.view:get()
@@ -43,7 +25,7 @@ return function(props: Props): Node
 	local function providers(): { string }
 		local p = panel()
 		local raw = if p ~= nil and p.readiness ~= nil then p.readiness.providers else nil
-		return cloud_providers(raw)
+		return settings.cloud_providers(raw)
 	end
 
 	return ui.show(function(): boolean

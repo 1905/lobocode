@@ -2,19 +2,13 @@ use crate::{
     backend::{Backend, CoreBackend, Result},
     commands::{self, Desktop},
     controller::Controller,
+    macos,
     notify::Notifier,
     prefs::Prefs,
     protocol::{self, Model, VIEW_SOCKET},
     types::{AppError, Note},
 };
-use std::{
-    cell::Cell,
-    future::Future,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::Cell, future::Future, path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 use tokio::sync::watch;
 use zgx_desktop::{Application, WindowContext, WindowFactory, WindowHandle, WindowOptions};
 use zgx_script::{Message, ScriptHost, Socket, SocketRequest, Value};
@@ -27,21 +21,6 @@ static UI: zgx_script::Bundle = zgx_script::include_bundle!("app");
 struct Silent;
 impl Notifier for Silent {
     fn send(&self, _n: &Note) {}
-}
-
-struct NoopDesktop;
-impl Desktop for NoopDesktop {
-    fn copy_text(&self, _text: &str) -> Result<()> {
-        Ok(())
-    }
-
-    fn reveal(&self, _path: &Path) -> Result<()> {
-        Ok(())
-    }
-
-    fn open(&self, _path: &Path) -> Result<()> {
-        Ok(())
-    }
 }
 
 pub struct ViewHub {
@@ -103,6 +82,7 @@ pub fn start_core(
 
 pub struct Ctx {
     controller: Arc<Controller>,
+    desktop: Arc<dyn Desktop>,
     hub: Arc<ViewHub>,
     runtime: tokio::runtime::Handle,
     window: Option<WindowHandle>,
@@ -114,7 +94,7 @@ pub struct Ctx {
 impl Ctx {
     pub fn new(
         core: &Core,
-        _desktop: Arc<dyn Desktop>,
+        desktop: Arc<dyn Desktop>,
         runtime: tokio::runtime::Handle,
         window: Option<WindowHandle>,
         windows: Option<WindowFactory>,
@@ -122,6 +102,7 @@ impl Ctx {
         let visible = window.is_some();
         Rc::new(Ctx {
             controller: Arc::clone(&core.controller),
+            desktop,
             hub: Arc::clone(&core.hub),
             runtime,
             window,
@@ -161,6 +142,20 @@ where
         Err(e) => Err(AppError {
             kind: "app".into(),
             message: e.to_string(),
+        }),
+    }
+}
+
+async fn run_blocking<T, F>(runtime: &tokio::runtime::Handle, f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    match runtime.spawn_blocking(f).await {
+        Ok(result) => result,
+        Err(_) => Err(AppError {
+            kind: "app".into(),
+            message: "lobocode: host worker failed".into(),
         }),
     }
 }
@@ -285,6 +280,187 @@ pub fn register(host: &ScriptHost, ctx: Rc<Ctx>) {
             }
         });
     }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let rt = ctx.runtime.clone();
+        host.async_action("config_show", move |_| {
+            let c = Arc::clone(&c);
+            let rt = rt.clone();
+            async move {
+                let result = run_on(&rt, async move { commands::config_show(&c).await }).await;
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let rt = ctx.runtime.clone();
+        host.async_action("config_save", move |arg| {
+            let c = Arc::clone(&c);
+            let rt = rt.clone();
+            async move {
+                let result = match arg_json("config_save", &arg)
+                    .and_then(|v| protocol::decode_set("config_save", &v))
+                {
+                    Ok(set) => {
+                        run_on(&rt, async move { commands::config_save(&c, set).await }).await
+                    }
+                    Err(err) => Err(err),
+                };
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        host.async_action("gen_api_key", move |_| async move {
+            let result: Result<String> = Ok(commands::gen_api_key());
+            script_value(&protocol::envelope(&result))
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let d = Arc::clone(&ctx.desktop);
+        let rt = ctx.runtime.clone();
+        host.async_action("copy_api_key", move |_| {
+            let c = Arc::clone(&c);
+            let d = Arc::clone(&d);
+            let rt = rt.clone();
+            async move {
+                let result = run_on(
+                    &rt,
+                    async move { commands::copy_api_key(&c, d.as_ref()).await },
+                )
+                .await;
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let d = Arc::clone(&ctx.desktop);
+        let rt = ctx.runtime.clone();
+        host.async_action("copy_endpoint", move |_| {
+            let c = Arc::clone(&c);
+            let d = Arc::clone(&d);
+            let rt = rt.clone();
+            async move {
+                let result =
+                    run_on(&rt, async move { commands::copy_endpoint(&c, d.as_ref()) }).await;
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let d = Arc::clone(&ctx.desktop);
+        let rt = ctx.runtime.clone();
+        host.async_action("reveal_config", move |_| {
+            let c = Arc::clone(&c);
+            let d = Arc::clone(&d);
+            let rt = rt.clone();
+            async move {
+                let result =
+                    run_on(&rt, async move { commands::reveal_config(&c, d.as_ref()) }).await;
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let d = Arc::clone(&ctx.desktop);
+        let rt = ctx.runtime.clone();
+        host.async_action("open_config", move |_| {
+            let c = Arc::clone(&c);
+            let d = Arc::clone(&d);
+            let rt = rt.clone();
+            async move {
+                let result =
+                    run_on(&rt, async move { commands::open_config(&c, d.as_ref()) }).await;
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let d = Arc::clone(&ctx.desktop);
+        let rt = ctx.runtime.clone();
+        host.async_action("open_logs", move |_| {
+            let c = Arc::clone(&c);
+            let d = Arc::clone(&d);
+            let rt = rt.clone();
+            async move {
+                let result = run_on(&rt, async move { commands::open_logs(&c, d.as_ref()) }).await;
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let rt = ctx.runtime.clone();
+        host.async_action("opencode_info", move |arg| {
+            let c = Arc::clone(&c);
+            let rt = rt.clone();
+            async move {
+                let result = match arg_json("opencode_info", &arg)
+                    .and_then(|v| protocol::decode_opt_string("opencode_info", &v))
+                {
+                    Ok(path) => run_blocking(&rt, move || commands::opencode_info(&c, path)).await,
+                    Err(err) => Err(err),
+                };
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let rt = ctx.runtime.clone();
+        host.async_action("check_opencode_config", move |arg| {
+            let rt = rt.clone();
+            async move {
+                let result = match arg_json("check_opencode_config", &arg)
+                    .and_then(|v| protocol::decode_string("check_opencode_config", &v))
+                {
+                    Ok(path) => {
+                        run_blocking(&rt, move || commands::check_opencode_config(path)).await
+                    }
+                    Err(err) => Err(err),
+                };
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let rt = ctx.runtime.clone();
+        host.async_action("configure_opencode", move |arg| {
+            let c = Arc::clone(&c);
+            let rt = rt.clone();
+            async move {
+                let result = match arg_json("configure_opencode", &arg)
+                    .and_then(|v| protocol::decode_configure(&v))
+                {
+                    Ok(cfg) => {
+                        run_on(&rt, async move {
+                            commands::configure_opencode(&c, cfg.path, cfg.make_default).await
+                        })
+                        .await
+                    }
+                    Err(err) => Err(err),
+                };
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
 }
 
 async fn send_view(
@@ -332,13 +508,16 @@ fn mount(host: &ScriptHost, cx: &mut WindowContext) {
         let handle = cx.render(host.view());
         let devtools = if asked {
             #[cfg(debug_assertions)]
-            let script_label = Path::new(env!("CARGO_MANIFEST_DIR"))
+            let script_label = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("ui")
                 .join(ENTRY)
                 .display()
                 .to_string();
             #[cfg(not(debug_assertions))]
-            let script_label = Path::new(UI.root).join(ENTRY).display().to_string();
+            let script_label = std::path::Path::new(UI.root)
+                .join(ENTRY)
+                .display()
+                .to_string();
 
             let session =
                 zgx_script::inspect::Session::new(&cx.ui, handle, host, Some(cx.inspector.clone()));
@@ -382,7 +561,7 @@ pub fn run() -> ExitCode {
         prefs_dir(),
         runtime_handle.clone(),
     );
-    let desktop: Arc<dyn Desktop> = Arc::new(NoopDesktop);
+    let desktop: Arc<dyn Desktop> = Arc::new(macos::NativeDesktop);
     let result = Application::new()
         .window(WindowOptions {
             title: "lobocode".into(),
@@ -394,7 +573,9 @@ pub fn run() -> ExitCode {
         .run(move |cx| {
             #[cfg(debug_assertions)]
             let host = {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join(ENTRY);
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("ui")
+                    .join(ENTRY);
                 ScriptHost::new(&cx.ui.runtime, path)
             };
             #[cfg(not(debug_assertions))]
