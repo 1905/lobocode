@@ -1,13 +1,15 @@
 use crate::{
     backend::{Backend, CoreBackend, Result},
-    commands::Desktop,
+    commands::{self, Desktop},
     controller::Controller,
     notify::Notifier,
     prefs::Prefs,
     protocol::{self, Model, VIEW_SOCKET},
-    types::Note,
+    types::{AppError, Note},
 };
 use std::{
+    cell::Cell,
+    future::Future,
     path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
@@ -15,7 +17,7 @@ use std::{
 };
 use tokio::sync::watch;
 use zgx_desktop::{Application, WindowContext, WindowFactory, WindowHandle, WindowOptions};
-use zgx_script::{Message, ScriptHost, Socket, SocketRequest};
+use zgx_script::{Message, ScriptHost, Socket, SocketRequest, Value};
 
 const ENTRY: &str = "app.luau";
 
@@ -100,26 +102,189 @@ pub fn start_core(
 }
 
 pub struct Ctx {
+    controller: Arc<Controller>,
     hub: Arc<ViewHub>,
+    runtime: tokio::runtime::Handle,
+    window: Option<WindowHandle>,
+    windows: Option<WindowFactory>,
+    visible: Cell<bool>,
+    size: Cell<Option<(f64, f64)>>,
 }
 
 impl Ctx {
     pub fn new(
         core: &Core,
         _desktop: Arc<dyn Desktop>,
-        _runtime: tokio::runtime::Handle,
-        _window: Option<WindowHandle>,
-        _windows: Option<WindowFactory>,
+        runtime: tokio::runtime::Handle,
+        window: Option<WindowHandle>,
+        windows: Option<WindowFactory>,
     ) -> Rc<Ctx> {
+        let visible = window.is_some();
         Rc::new(Ctx {
+            controller: Arc::clone(&core.controller),
             hub: Arc::clone(&core.hub),
+            runtime,
+            window,
+            windows,
+            visible: Cell::new(visible),
+            size: Cell::new(None),
         })
     }
+
+    pub fn last_fit_size(&self) -> Option<(f64, f64)> {
+        self.size.get()
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuitOrigin {
+    Script,
+    Native,
+}
+
+fn arg_json(action: &str, arg: &Value) -> Result<serde_json::Value> {
+    serde_json::from_str(&arg.to_json()).map_err(|_| protocol::invalid(action))
+}
+
+fn script_value(v: &serde_json::Value) -> std::result::Result<Value, String> {
+    Value::from_json(&v.to_string()).ok_or_else(|| "lobocode: invalid JSON value".to_string())
+}
+
+async fn run_on<T, F>(runtime: &tokio::runtime::Handle, fut: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T>> + Send + 'static,
+{
+    match runtime.spawn(fut).await {
+        Ok(result) => result,
+        Err(e) => Err(AppError {
+            kind: "app".into(),
+            message: e.to_string(),
+        }),
+    }
+}
+
+async fn request_quit(ctx: Rc<Ctx>, origin: QuitOrigin) -> Result<()> {
+    let controller = Arc::clone(&ctx.controller);
+    let result = run_on(
+        &ctx.runtime,
+        async move { commands::quit(&controller).await },
+    )
+    .await;
+    match &result {
+        Ok(()) => {
+            if let Some(windows) = ctx.windows.as_ref() {
+                windows.quit();
+            }
+        }
+        Err(err) => {
+            if origin == QuitOrigin::Native {
+                let message = err.message.clone();
+                ctx.hub.update(|m| m.notice = Some(message));
+                if !ctx.visible.get() {
+                    ctx.visible.set(true);
+                    if let Some(window) = ctx.window.as_ref() {
+                        window.set_visible(true);
+                        window.request_focus();
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 pub fn register(host: &ScriptHost, ctx: Rc<Ctx>) {
     let hub = Arc::clone(&ctx.hub);
     host.socket_connector(move |request, socket| send_view(hub.subscribe(), request, socket));
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let rt = ctx.runtime.clone();
+        host.async_action("start", move |_| {
+            let submitted = commands::submit_start(&c);
+            let rt = rt.clone();
+            async move {
+                let result = match submitted {
+                    Ok(reply) => run_on(&rt, commands::start(reply)).await,
+                    Err(err) => Err(err),
+                };
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        host.action("stop", move |_| commands::stop(&c));
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        host.action("dismiss", move |_| commands::dismiss(&c));
+    }
+
+    {
+        let c = Arc::clone(&ctx.controller);
+        let rt = ctx.runtime.clone();
+        host.async_action("set_provider", move |arg| {
+            let c = Arc::clone(&c);
+            let rt = rt.clone();
+            async move {
+                let result = match arg_json("set_provider", &arg)
+                    .and_then(|v| protocol::decode_string("set_provider", &v))
+                {
+                    Ok(provider) => {
+                        run_on(&rt, async move { commands::set_provider(&c, provider) }).await
+                    }
+                    Err(err) => Err(err),
+                };
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
+
+    {
+        let hub = Arc::clone(&ctx.hub);
+        host.action("navigate", move |arg| {
+            let Ok(json) = arg_json("navigate", &arg) else {
+                return;
+            };
+            let current = hub.current().nav;
+            if let Ok(navigated) = protocol::apply_navigate(current, &json) {
+                hub.update(|m| m.nav = navigated.nav);
+            }
+        });
+    }
+
+    {
+        let c = Rc::clone(&ctx);
+        host.action("fit", move |arg| {
+            let Ok((w, h)) = protocol::decode_fit_value(&arg) else {
+                return;
+            };
+            let mode = c.hub.current().nav.mode;
+            let next = protocol::fit_size(mode, w, h);
+            if c.size.get() != Some(next) {
+                c.size.set(Some(next));
+                if let Some(window) = c.window.as_ref() {
+                    window.set_inner_size(next.0, next.1);
+                }
+            }
+        });
+    }
+
+    {
+        let c = Rc::clone(&ctx);
+        host.async_action("quit", move |_| {
+            let c = Rc::clone(&c);
+            async move {
+                let result = request_quit(c, QuitOrigin::Script).await;
+                script_value(&protocol::envelope(&result))
+            }
+        });
+    }
 }
 
 async fn send_view(

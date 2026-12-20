@@ -2,15 +2,50 @@ use lobocode_app::{
     backend::{CoreBackend, Result},
     commands, host,
     notify::Notifier,
-    types::Note,
+    types::{Note, Phase},
 };
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
-use zgx_script::{ScriptHost, testing::TestApp};
+use zgx_script::{ScriptHost, Value, testing::TestApp};
+
+const PROBE: &str = r#"--!strict
+local host = require("@ui/lib/host")
+local result: State<string> = ui.state("result", "")
+local message: State<string> = ui.state("message", "")
+local done: State<boolean> = ui.state("done", false)
+
+return ui.column {
+	ui.button {
+		id = "probe",
+		on_click = function()
+			ui.task(function()
+				local req = ui.call_sync("probe_req")
+				local arg = if req.arg_json ~= "" then ui.json.decode(req.arg_json) else nil
+				local r = host.call(req.name, arg)
+				local kind = if r.error ~= nil and type(r.error.kind) == "string" then r.error.kind else ""
+				result:set(tostring(r.ok) .. ":" .. kind)
+				message:set(if r.error ~= nil and type(r.error.message) == "string" then r.error.message else "")
+				done:set(true)
+			end)
+		end,
+		"probe",
+	},
+	ui.text { id = "result", result, literal = true },
+	ui.text { id = "message", message, literal = true },
+	ui.text {
+		id = "done",
+		function(): string
+			return if done:get() then "yes" else ""
+		end,
+	},
+}
+"#;
 
 struct Quiet;
 impl Notifier for Quiet {
@@ -121,22 +156,56 @@ fn fresh_fixture() -> Fixture {
     build_fixture(false)
 }
 
-fn mount(f: &Fixture, desktop: Arc<FakeDesktop>) -> (TestApp, host::Core) {
+fn mount(f: &Fixture, desktop: Arc<FakeDesktop>) -> (TestApp, host::Core, Rc<host::Ctx>) {
     let core = host::start_core(
         Arc::new(CoreBackend::new(f.config.clone()).expect("backend")),
         Arc::new(Quiet),
         Some(f.prefs_dir.clone()),
         f.runtime.handle().clone(),
     );
+    let ctx = host::Ctx::new(&core, desktop, f.runtime.handle().clone(), None, None);
+    let register_ctx = Rc::clone(&ctx);
     let app = TestApp::new(|rt| {
         let h = ScriptHost::new(rt, concat!(env!("CARGO_MANIFEST_DIR"), "/ui/app.luau"));
-        host::register(
-            &h,
-            host::Ctx::new(&core, desktop, f.runtime.handle().clone(), None, None),
-        );
+        host::register(&h, register_ctx);
         h
     });
-    (app, core)
+    (app, core, ctx)
+}
+
+fn probe(
+    core: &host::Core,
+    runtime: tokio::runtime::Handle,
+    desktop: Arc<FakeDesktop>,
+    name: &str,
+    arg_json: &str,
+) -> (String, String) {
+    let dir = tempfile::tempdir().expect("probe tempdir");
+    let probe_path = dir.path().join("probe.luau");
+    fs::write(&probe_path, PROBE).expect("write probe.luau");
+    let req_name = name.to_owned();
+    let req_arg = arg_json.to_owned();
+    let ctx = host::Ctx::new(core, desktop, runtime, None, None);
+    let mut app = TestApp::new(|rt| {
+        let h = ScriptHost::new(rt, &probe_path)
+            .package("ui", concat!(env!("CARGO_MANIFEST_DIR"), "/ui"));
+        host::register(&h, ctx);
+        h.function("probe_req", move |_| {
+            Value::record([
+                ("name", Value::Str(req_name.clone().into())),
+                ("arg_json", Value::Str(req_arg.clone().into())),
+            ])
+        });
+        h
+    });
+    app.click("probe");
+    assert!(
+        app.wait_until(|app| app.text("done") == "yes"),
+        "probe did not settle; error={:?}",
+        app.error()
+    );
+    assert_eq!(app.error(), None);
+    (app.text("result"), app.text("message"))
 }
 
 #[allow(dead_code)]
@@ -158,14 +227,31 @@ fn legacy_config_opens_setup_and_preserves_files() {
     let before_preserve = fs::read(&preserve_path).expect("read preserve before");
 
     let desktop = Arc::new(FakeDesktop::default());
-    let (mut app, _core) = mount(&f, desktop);
+    let (mut app, _core, ctx) = mount(&f, desktop);
 
     assert!(
         app.wait_until(|app| app.text("phase-word") == "SETUP"),
         "expected phase-word to reach SETUP, got {:?}",
         app.text("phase-word")
     );
+    assert!(app.shown("setup"), "expected setup button to be shown");
+    assert_eq!(app.text("setup"), "[ SETUP ]");
     assert!(app.find("\"[ START ]\"").is_none());
+
+    assert!(
+        app.wait_until(|_| {
+            matches!(ctx.last_fit_size(), Some((w, h)) if (w - 340.0).abs() < 0.5 && h >= 160.0)
+        }),
+        "expected panel fit size (340.0, >=160.0), got {:?}",
+        ctx.last_fit_size()
+    );
+
+    app.click("setup");
+    assert!(
+        app.wait_until(|_| matches!(ctx.last_fit_size(), Some((w, _)) if (w - 520.0).abs() < 0.5)),
+        "expected settings fit size (520.0, _), got {:?}",
+        ctx.last_fit_size()
+    );
 
     assert_eq!(
         fs::read(&f.config).expect("read config after"),
@@ -214,4 +300,76 @@ fn legacy_config_opens_setup_and_preserves_files() {
         "expected config_loaded event in {events:?}"
     );
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn set_provider_local_is_refused_without_changes() {
+    let f = legacy_fixture();
+    let before_config = fs::read(&f.config).expect("read config before");
+    let core = host::start_core(
+        Arc::new(CoreBackend::new(f.config.clone()).expect("backend")),
+        Arc::new(Quiet),
+        Some(f.prefs_dir.clone()),
+        f.runtime.handle().clone(),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while core.controller.state().phase != Phase::NoConfig {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for NoConfig, phase={:?}",
+            core.controller.state().phase
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let desktop = Arc::new(FakeDesktop::default());
+    let (result, _message) = probe(
+        &core,
+        f.runtime.handle().clone(),
+        desktop,
+        "set_provider",
+        "\"local\"",
+    );
+
+    assert_eq!(result, "false:invalid");
+    assert_ne!(core.controller.state().provider, "local");
+    assert_eq!(
+        fs::read(&f.config).expect("read config after"),
+        before_config
+    );
+}
+
+#[test]
+fn rejected_async_action_maps_to_app_error() {
+    let dir = tempfile::tempdir().expect("probe tempdir");
+    let probe_path = dir.path().join("probe.luau");
+    fs::write(&probe_path, PROBE).expect("write probe.luau");
+
+    let mut app = TestApp::new(|rt| {
+        let h = ScriptHost::new(rt, &probe_path)
+            .package("ui", concat!(env!("CARGO_MANIFEST_DIR"), "/ui"));
+        h.function("probe_req", |_| {
+            Value::record([
+                ("name", Value::Str("fail_action".into())),
+                ("arg_json", Value::Str("".into())),
+            ])
+        });
+        h.async_action("fail_action", |_| async { Err("boom".into()) });
+        h
+    });
+
+    app.click("probe");
+    assert!(
+        app.wait_until(|app| app.text("done") == "yes"),
+        "probe did not settle; error={:?}",
+        app.error()
+    );
+    assert_eq!(app.error(), None);
+    assert_eq!(app.text("result"), "false:app");
+    assert!(
+        app.text("message").contains("boom"),
+        "expected message to contain 'boom', got {:?}",
+        app.text("message")
+    );
 }
