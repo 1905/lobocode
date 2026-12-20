@@ -125,7 +125,18 @@ local function run_action(name: string)
 	end)
 end
 
+local function is_locked(): boolean
+	return saving:get() or config:get() == nil
+end
+
+local function is_locked_peek(): boolean
+	return saving:peek() or config:peek() == nil
+end
+
 local function run_gen_api_key()
+	if saving:peek() or config:peek() == nil then
+		return
+	end
 	ui.task(function()
 		local r = host.call("gen_api_key")
 		if r.ok and type(r.value) == "string" then
@@ -140,7 +151,7 @@ local function run_gen_api_key()
 end
 
 local function save_now()
-	if saving:peek() then
+	if saving:peek() or config:peek() == nil then
 		return
 	end
 	saving:set(true)
@@ -236,9 +247,11 @@ local function plain_field_row(key: string, label: string, placeholder: string):
 				return fields:get().plain[key] or ""
 			end,
 			on_change = function(text: string)
-				set_plain(key, text)
+				if not is_locked_peek() then
+					set_plain(key, text)
+				end
 			end,
-			disabled = saving,
+			disabled = is_locked,
 			spellcheck = false,
 			autocorrect = false,
 			smart_punctuation = false,
@@ -281,9 +294,11 @@ local function secret_field_row(key: string, label: string): Node
 				return fields:get().secrets[key] or ""
 			end,
 			on_change = function(text: string)
-				set_secret(key, text)
+				if not is_locked_peek() then
+					set_secret(key, text)
+				end
 			end,
-			disabled = saving,
+			disabled = is_locked,
 			spellcheck = false,
 			autocorrect = false,
 			smart_punctuation = false,
@@ -502,7 +517,7 @@ local function render(props: Props): Node
 							id = "gen-api-key",
 							label = "generate",
 							tone = "cyan",
-							disabled = saving,
+							disabled = is_locked,
 							on_click = run_gen_api_key,
 						},
 					},
@@ -525,15 +540,15 @@ local function render(props: Props): Node
 					py = 0,
 					rounded = 0,
 					dim = false,
-					disabled = saving,
+					disabled = is_locked,
 					cursor = function(): Cursor
-						return if saving:get() then "default" else "pointer"
+						return if is_locked() then "default" else "pointer"
 					end,
 					pressed = function(): boolean
 						return settings_lib.picker_value(fields:get(), "LOBO_CLOUD", "secure") == option
 					end,
 					color = function(): Color
-						if saving:get() then
+						if is_locked() then
 							return theme.faint
 						end
 						return if settings_lib.picker_value(fields:get(), "LOBO_CLOUD", "secure") == option
@@ -545,7 +560,7 @@ local function render(props: Props): Node
 						color = theme.text,
 					},
 					on_click = function()
-						if not saving:peek() then
+						if not is_locked_peek() then
 							set_plain("LOBO_CLOUD", option)
 						end
 					end,
@@ -611,13 +626,13 @@ local function render(props: Props): Node
 							py = 0,
 							rounded = 0,
 							dim = false,
-							disabled = saving,
+							disabled = is_locked,
 							cursor = function(): Cursor
-								return if saving:get() then "default" else "pointer"
+								return if is_locked() then "default" else "pointer"
 							end,
 							pressed = is_selected,
 							color = function(): Color
-								if saving:get() then
+								if is_locked() then
 									return theme.faint
 								end
 								return if is_selected() then theme.green else theme.dim
@@ -627,7 +642,7 @@ local function render(props: Props): Node
 								color = theme.text,
 							},
 							on_click = function()
-								if not saving:peek() then
+								if not is_locked_peek() then
 									set_plain("LOBO_PROVIDER", option)
 								end
 							end,
@@ -862,8 +877,11 @@ local function render(props: Props): Node
 						id = "revert",
 						label = "REVERT",
 						tone = "dim",
-						disabled = saving,
+						disabled = is_locked,
 						on_click = function()
+							if is_locked_peek() then
+								return
+							end
 							fields:set(settings_lib.load_fields(config:peek()))
 							status:set("")
 							tone:set("dim")
@@ -873,7 +891,7 @@ local function render(props: Props): Node
 						id = "save",
 						label = "SAVE",
 						tone = "green",
-						disabled = saving,
+						disabled = is_locked,
 						on_click = save_now,
 					},
 				},

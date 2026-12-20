@@ -51,8 +51,8 @@ LUAU_LSP_BIN := $(abspath app/.tools/bin/luau-lsp)
 
 mac:
 	if [ -e "$(MAC_APP)" ]; then mkdir -p /tmp/trash && mv "$(MAC_APP)" "/tmp/trash/lobocode.app.$$(date +%s)"; fi
-	mkdir -p $(BIN)
-	LOBO_VERSION=$(VERSION) LOBO_COMMIT=$(COMMIT) LOBO_DATE=$(DATE) app/macos/build-app.sh $(MAC_APP)
+	mkdir -p "$(BIN)"
+	LOBO_VERSION=$(VERSION) LOBO_COMMIT=$(COMMIT) LOBO_DATE=$(DATE) app/macos/build-app.sh "$(MAC_APP)"
 	@echo "built $(MAC_APP)"
 
 .PHONY: zgx-tools app-test app-lint app-icons app-fixtures
@@ -97,20 +97,20 @@ cloud-probe-test:
 # Drag-to-install disk image: lobocode.app next to an Applications shortcut. Unsigned (ad-hoc).
 DMG := $(BIN)/lobocode.dmg
 dmg: mac
-	if [ -d $(BIN)/dmg ]; then mkdir -p /tmp/trash && mv $(BIN)/dmg /tmp/trash/lobocode-dmg.$$(date +%s); fi
-	if [ -f $(DMG) ]; then mkdir -p /tmp/trash && mv $(DMG) /tmp/trash/lobocode.dmg.$$(date +%s); fi
-	mkdir -p $(BIN)/dmg
-	cp -R $(MAC_APP) $(BIN)/dmg/lobocode.app
-	ln -s /Applications $(BIN)/dmg/Applications
-	hdiutil create -volname lobocode -srcfolder $(BIN)/dmg -ov -format UDZO $(DMG) >/dev/null
+	if [ -d "$(BIN)/dmg" ]; then mkdir -p /tmp/trash && mv "$(BIN)/dmg" "/tmp/trash/lobocode-dmg.$$(date +%s)"; fi
+	if [ -f "$(DMG)" ]; then mkdir -p /tmp/trash && mv "$(DMG)" "/tmp/trash/lobocode.dmg.$$(date +%s)"; fi
+	mkdir -p "$(BIN)/dmg"
+	cp -R "$(MAC_APP)" "$(BIN)/dmg/lobocode.app"
+	ln -s /Applications "$(BIN)/dmg/Applications"
+	hdiutil create -volname lobocode -srcfolder "$(BIN)/dmg" -ov -format UDZO "$(DMG)" >/dev/null
 	@echo "built $(DMG)"
 
 # /Applications when writable (admin users), else ~/Applications.
-APP_DIR := $(shell test -w /Applications && echo /Applications || echo $(HOME)/Applications)
+APP_DIR := $(shell test -w /Applications && echo /Applications || echo "$(HOME)/Applications")
 install-mac: mac
-	mkdir -p $(APP_DIR)
-	if [ -d $(APP_DIR)/lobocode.app ]; then mkdir -p /tmp/trash && mv $(APP_DIR)/lobocode.app /tmp/trash/lobocode.app.installed.$$(date +%s); fi
-	cp -R $(MAC_APP) $(APP_DIR)/lobocode.app
+	mkdir -p "$(APP_DIR)"
+	if [ -d "$(APP_DIR)/lobocode.app" ]; then mkdir -p /tmp/trash && mv "$(APP_DIR)/lobocode.app" "/tmp/trash/lobocode.app.installed.$$(date +%s)"; fi
+	cp -R "$(MAC_APP)" "$(APP_DIR)/lobocode.app"
 	@echo "installed $(APP_DIR)/lobocode.app: open it once, it lives in the menu bar"
 
 .PHONY: rust-build rust-test rust-lint proto-fixtures

@@ -49,18 +49,21 @@ mod imp {
     };
     use block2::RcBlock;
     use objc2::{
-        AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+        AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
+        msg_send,
         rc::Retained,
         runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel},
         sel,
     };
     use objc2_app_kit::{
         NSApplication, NSApplicationTerminateReply, NSCellImagePosition, NSEventMask,
-        NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem, NSPasteboard,
-        NSPasteboardTypeString, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
+        NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem, NSPanel, NSPasteboard,
+        NSPasteboardTypeString, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow,
+        NSWindowDidDeminiaturizeNotification, NSWindowDidMiniaturizeNotification, NSWorkspace,
     };
     use objc2_foundation::{
-        NSArray, NSBundle, NSData, NSError, NSObject, NSObjectProtocol, NSSize, NSString, NSURL,
+        NSArray, NSBundle, NSData, NSError, NSNotification, NSNotificationCenter, NSObject,
+        NSObjectProtocol, NSSize, NSString, NSURL,
     };
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
@@ -115,8 +118,116 @@ mod imp {
     pub fn activate_app() {
         if let Some(mtm) = MainThreadMarker::new() {
             let app = NSApplication::sharedApplication(mtm);
-            app.activate();
+            if app.respondsToSelector(sel!(activate)) {
+                app.activate();
+            } else {
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+            }
         }
+    }
+
+    fn is_regular_window(window: &NSWindow) -> bool {
+        !window.isKindOfClass(NSPanel::class())
+    }
+
+    fn notification_is_panel(notification: &NSNotification) -> bool {
+        notification
+            .object()
+            .is_some_and(|obj| is_panel_object(&obj))
+    }
+
+    fn is_panel_object(obj: &AnyObject) -> bool {
+        let mut cls = Some(obj.class());
+        let panel_cls = NSPanel::class();
+        while let Some(current) = cls {
+            if current == panel_cls {
+                return true;
+            }
+            cls = current.superclass();
+        }
+        false
+    }
+
+    pub fn window_is_miniaturized() -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        app.windows()
+            .iter()
+            .any(|window| is_regular_window(&window) && window.isMiniaturized())
+    }
+
+    struct VisibilityObserverIvars {
+        on_change: Rc<dyn Fn(bool)>,
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = VisibilityObserverIvars]
+        struct WindowVisibilityObserver;
+
+        impl WindowVisibilityObserver {
+            #[unsafe(method(onMiniaturize:))]
+            fn on_miniaturize(&self, notification: &NSNotification) {
+                if notification_is_panel(notification) {
+                    return;
+                }
+                (self.ivars().on_change)(true);
+            }
+
+            #[unsafe(method(onDeminiaturize:))]
+            fn on_deminiaturize(&self, notification: &NSNotification) {
+                if notification_is_panel(notification) {
+                    return;
+                }
+                (self.ivars().on_change)(false);
+            }
+        }
+    );
+
+    impl WindowVisibilityObserver {
+        fn new(mtm: MainThreadMarker, on_change: Rc<dyn Fn(bool)>) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(VisibilityObserverIvars { on_change });
+            // SAFETY: NSObject's init on a freshly allocated instance.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    pub struct WindowVisibilityGuard {
+        observer: Retained<WindowVisibilityObserver>,
+    }
+
+    impl Drop for WindowVisibilityGuard {
+        fn drop(&mut self) {
+            let center = NSNotificationCenter::defaultCenter();
+            // SAFETY: self.observer is a valid registered observer object.
+            unsafe { center.removeObserver(&self.observer) };
+        }
+    }
+
+    pub fn watch_miniaturize(on_change: Rc<dyn Fn(bool)>) -> Option<WindowVisibilityGuard> {
+        let mtm = MainThreadMarker::new()?;
+        let observer = WindowVisibilityObserver::new(mtm, on_change);
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: observer responds to onMiniaturize: and onDeminiaturize: and is removed on Drop.
+        unsafe {
+            center.addObserver_selector_name_object(
+                &observer,
+                sel!(onMiniaturize:),
+                Some(NSWindowDidMiniaturizeNotification),
+                None,
+            );
+            center.addObserver_selector_name_object(
+                &observer,
+                sel!(onDeminiaturize:),
+                Some(NSWindowDidDeminiaturizeNotification),
+                None,
+            );
+        }
+        Some(WindowVisibilityGuard { observer })
     }
 
     // -------------------------------------------------------------------------
@@ -524,6 +635,16 @@ mod imp {
 
     pub fn activate_app() {}
 
+    pub fn window_is_miniaturized() -> bool {
+        false
+    }
+
+    pub struct WindowVisibilityGuard;
+
+    pub fn watch_miniaturize(_on_change: Rc<dyn Fn(bool)>) -> Option<WindowVisibilityGuard> {
+        None
+    }
+
     impl Notifications {
         pub fn init() -> Arc<Self> {
             Arc::new(Self)
@@ -551,4 +672,7 @@ mod imp {
     }
 }
 
-pub use imp::{MenuBar, activate_app, copy_text, install_terminate_hook, open, reveal};
+pub use imp::{
+    MenuBar, activate_app, copy_text, install_terminate_hook, open, reveal, watch_miniaturize,
+    window_is_miniaturized,
+};

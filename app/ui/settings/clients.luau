@@ -22,15 +22,23 @@ local COPPER: Gradient = {
 
 local clients_state: State<ClientsState> = ui.state("clients", clients_lib.new(nil))
 
-local function refresh_body()
-	local next_s, gen = clients_lib.begin_refresh(clients_state:peek())
-	clients_state:set(next_s)
-	local r = host.call("opencode_info", next_s.chosen_path)
+local function refresh_with(chosen_path: string?, gen: number)
+	local r = host.call("opencode_info", chosen_path)
 	clients_state:set(clients_lib.finish_refresh(clients_state:peek(), gen, r))
 end
 
+local function refresh_body()
+	local next_s, gen = clients_lib.begin_refresh(clients_state:peek())
+	clients_state:set(next_s)
+	refresh_with(next_s.chosen_path, gen)
+end
+
 local function run_refresh()
-	ui.task(refresh_body)
+	local next_s, gen = clients_lib.begin_refresh(clients_state:peek())
+	clients_state:set(next_s)
+	ui.task(function()
+		refresh_with(next_s.chosen_path, gen)
+	end)
 end
 
 local function enter_tab()

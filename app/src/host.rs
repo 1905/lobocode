@@ -102,6 +102,7 @@ pub struct Ctx {
     window: Option<WindowHandle>,
     windows: Option<WindowFactory>,
     visible: Cell<bool>,
+    minimized: Cell<bool>,
     size: Cell<Option<(f64, f64)>>,
 }
 
@@ -121,6 +122,7 @@ impl Ctx {
             window,
             windows,
             visible: Cell::new(true),
+            minimized: Cell::new(false),
             size: Cell::new(None),
         })
     }
@@ -130,7 +132,7 @@ impl Ctx {
     }
 
     fn is_visible(&self) -> bool {
-        self.visible.get()
+        self.visible.get() && !self.minimized.get() && !macos::window_is_miniaturized()
     }
 
     fn show(&self) {
@@ -141,6 +143,7 @@ impl Ctx {
             window.request_focus();
         }
         self.visible.set(true);
+        self.minimized.set(false);
         let mode = self.hub.current().nav.mode;
         self.controller.panel_shown(mode == Mode::Panel);
     }
@@ -153,8 +156,18 @@ impl Ctx {
         self.controller.panel_shown(false);
     }
 
+    fn set_minimized_state(&self, minimized: bool) {
+        self.minimized.set(minimized);
+        self.controller.panel_shown(
+            self.visible.get() && !minimized && self.hub.current().nav.mode == Mode::Panel,
+        );
+    }
+
     fn open_settings(&self) {
-        self.hub.update(|m| m.nav.mode = Mode::Settings);
+        self.hub.update(|m| {
+            m.nav.mode = Mode::Settings;
+            m.notice = None;
+        });
         if let Some(window) = self.window.as_ref() {
             window.set_title(window_title(Mode::Settings));
         }
@@ -287,12 +300,15 @@ pub fn register(host: &ScriptHost, ctx: Rc<Ctx>) {
             };
             let current = c.hub.current().nav;
             if let Ok(navigated) = protocol::apply_navigate(current, &json) {
-                c.hub.update(|m| m.nav = navigated.nav);
+                c.hub.update(|m| {
+                    m.nav = navigated.nav;
+                    m.notice = None;
+                });
                 if navigated.nav.mode != current.mode {
                     if let Some(window) = c.window.as_ref() {
                         window.set_title(window_title(navigated.nav.mode));
                     }
-                    if c.visible.get() {
+                    if c.is_visible() {
                         c.controller.panel_shown(navigated.nav.mode == Mode::Panel);
                     }
                 }
@@ -589,7 +605,11 @@ fn build_menus(commands: &[Command]) -> Vec<AppMenu> {
     menus
 }
 
-fn serve_commands(host: &ScriptHost, cx: &mut WindowContext) -> zgx::reactive::Effect {
+fn serve_commands(
+    host: &ScriptHost,
+    ctx: Rc<Ctx>,
+    cx: &mut WindowContext,
+) -> zgx::reactive::Effect {
     let (commands, reserved) = (host.commands(), host.reserved_keys());
     let windows = cx.windows.clone();
     let follow = cx.ui.runtime.effect(move || {
@@ -610,6 +630,8 @@ fn serve_commands(host: &ScriptHost, cx: &mut WindowContext) -> zgx::reactive::E
     cx.on_menu_action(move |action| {
         if action.0 == MENU_CLOSE_WINDOW {
             window.request_close();
+        } else if action.0 == "settings" {
+            ctx.open_settings();
         } else {
             run.run_command(&action.0);
         }
@@ -839,14 +861,21 @@ pub fn run() -> ExitCode {
                 core.controller.record_host_event("quit_hook_failed", msg);
             }
 
-            register(&host, ctx);
+            let min_ctx = Rc::clone(&ctx);
+            if let Some(guard) = macos::watch_miniaturize(Rc::new(move |minimized| {
+                min_ctx.set_minimized_state(minimized);
+            })) {
+                cx.on_closed(move || drop(guard));
+            }
+
+            register(&host, Rc::clone(&ctx));
             if let Err(e) = host.reload() {
                 eprintln!(
                     "lobocode: reload: {}",
                     core.controller.scrub(&e.to_string())
                 );
             }
-            let menus_follow = serve_commands(&host, cx);
+            let menus_follow = serve_commands(&host, ctx, cx);
             cx.on_closed(move || drop(menus_follow));
             #[cfg(debug_assertions)]
             cx.tasks
@@ -910,5 +939,53 @@ mod tests {
             !log_text.contains(key),
             "expected app.jsonl to omit raw secret"
         );
+    }
+
+    struct DummyDesktop;
+    impl Desktop for DummyDesktop {
+        fn copy_text(&self, _text: &str) -> Result<()> {
+            Ok(())
+        }
+        fn reveal(&self, _path: &std::path::Path) -> Result<()> {
+            Ok(())
+        }
+        fn open(&self, _path: &std::path::Path) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_settings_clears_notice_and_minimized_state_updates_visibility() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("config.env");
+        std::fs::write(&config_path, "").expect("write empty config");
+        let core = start_core(
+            Arc::new(CoreBackend::new(config_path).expect("backend")),
+            Arc::new(Silent),
+            None,
+            tokio::runtime::Handle::current(),
+        );
+        let ctx = Ctx::new(
+            &core,
+            Arc::new(DummyDesktop),
+            tokio::runtime::Handle::current(),
+            None,
+            None,
+        );
+
+        assert!(ctx.is_visible());
+        ctx.set_minimized_state(true);
+        assert!(!ctx.is_visible());
+        ctx.set_minimized_state(false);
+        assert!(ctx.is_visible());
+
+        ctx.hide();
+        assert!(!ctx.is_visible());
+        core.hub.update(|m| m.notice = Some("Quit failed".into()));
+        ctx.open_settings();
+        let model = core.hub.current();
+        assert_eq!(model.nav.mode, Mode::Settings);
+        assert_eq!(model.notice, None);
+        assert!(ctx.is_visible());
     }
 }

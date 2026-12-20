@@ -245,7 +245,7 @@ fn legacy_config_opens_setup_and_preserves_files() {
     let before_preserve = fs::read(&preserve_path).expect("read preserve before");
 
     let desktop = Arc::new(FakeDesktop::default());
-    let (mut app, _core, ctx) = mount(&f, desktop);
+    let (mut app, core, ctx) = mount(&f, desktop);
 
     assert!(
         app.wait_until(|app| app.text("phase-word") == "SETUP"),
@@ -264,11 +264,22 @@ fn legacy_config_opens_setup_and_preserves_files() {
         ctx.last_fit_size()
     );
 
+    core.hub
+        .update(|m| m.notice = Some("Quit failed: pod busy".into()));
+    assert!(
+        app.wait_until(|app| app.shown("notice") && app.text("notice") == "Quit failed: pod busy"),
+        "expected notice to be shown before navigation"
+    );
+
     app.click("setup");
     assert!(
         app.wait_until(|_| matches!(ctx.last_fit_size(), Some((w, _)) if (w - 520.0).abs() < 0.5)),
         "expected settings fit size (520.0, _), got {:?}",
         ctx.last_fit_size()
+    );
+    assert!(
+        app.wait_until(|app| !app.shown("notice") && core.hub.current().notice.is_none()),
+        "expected navigation to clear notice"
     );
 
     assert_eq!(
@@ -554,8 +565,18 @@ fn clients_picker_child() {
     );
     app.click("tab-clients");
     assert!(
-        app.wait_until(|app| app.shown("clients-choose")),
-        "expected clients-choose"
+        app.wait_until(|app| {
+            if !app.shown("clients-choose") {
+                return false;
+            }
+            let Some(state) = find_state(app, "clients") else {
+                return false;
+            };
+            let settled = matches!(state.field("refreshing"), Some(Value::Bool(false)));
+            let ran = matches!(state.field("generation"), Some(Value::Num(n)) if *n >= 1.0);
+            settled && ran
+        }),
+        "expected clients-choose after initial refresh"
     );
 
     app.desktop.as_ref().unwrap().pick([txt.clone()]);
