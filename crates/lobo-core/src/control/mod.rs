@@ -63,7 +63,7 @@ pub const GPU_BUSY_FOR: Duration = Duration::from_secs(35);
 pub(crate) async fn list_all(d: &Deps) -> (Vec<Instance>, Option<Error>) {
     let mut instances = vec![];
     let mut errors = vec![];
-    for name in ["runpod", "vast"] {
+    for name in ["runpod", "vast", "lium"] {
         if let Some(p) = d.providers.get(name) {
             match p.list().await {
                 Ok(mut list) => instances.append(&mut list),

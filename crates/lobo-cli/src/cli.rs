@@ -193,7 +193,7 @@ pub struct UpArgs {
         long,
         value_name = "string",
         default_value = "",
-        help = "runpod or vast (default: LOBO_PROVIDER, else the one with a key, runpod first)"
+        help = "runpod, vast or lium (default: LOBO_PROVIDER, else the one with a key, runpod first)"
     )]
     pub provider: String,
     #[arg(

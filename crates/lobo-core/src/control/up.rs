@@ -184,9 +184,9 @@ pub(crate) fn up_scoped(
             } else {
                 &o.provider
             };
-            if !matches!(selected, "runpod" | "vast") {
+            if !matches!(selected, "runpod" | "vast" | "lium") {
                 return Err(Error::Config(format!(
-                    "unsupported provider {selected:?}; use runpod or vast"
+                    "unsupported provider {selected:?}; use runpod, vast or lium"
                 )));
             }
             scope.recover(&d, &mut ownership, selected).await?;

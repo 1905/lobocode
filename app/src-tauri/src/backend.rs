@@ -127,12 +127,12 @@ impl CoreBackend {
     }
 }
 pub(crate) fn require_cloud_provider(provider: &str) -> Result<()> {
-    if matches!(provider, "runpod" | "vast") {
+    if matches!(provider, "runpod" | "vast" | "lium") {
         Ok(())
     } else {
         Err(AppError {
             kind: "invalid".into(),
-            message: "The Mac app supports RunPod and Vast cloud providers only.".into(),
+            message: "The Mac app supports RunPod, Vast and Lium cloud providers only.".into(),
         })
     }
 }
@@ -146,7 +146,7 @@ const LOCAL_KEYS: &[&str] = &[
 ];
 fn cloud_config(mut cfg: config::Laptop) -> config::Laptop {
     let available = cfg.providers();
-    if !matches!(cfg.provider.as_str(), "runpod" | "vast")
+    if !matches!(cfg.provider.as_str(), "runpod" | "vast" | "lium")
         || (!available.is_empty() && !available.contains(&cfg.provider))
     {
         cfg.provider = available

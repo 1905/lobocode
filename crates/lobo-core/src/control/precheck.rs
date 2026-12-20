@@ -31,9 +31,9 @@ pub fn resolve_up(cfg: &Laptop, cfg_path: &Path, req: &lobo_proto::UpRequest) ->
     Ok(o)
 }
 pub fn check_target(cfg: &Laptop, provider: &str) -> Result<()> {
-    if !matches!(provider, "runpod" | "vast") {
+    if !matches!(provider, "runpod" | "vast" | "lium") {
         return Err(Error::Config(format!(
-            "unsupported provider {provider:?}; use runpod or vast"
+            "unsupported provider {provider:?}; use runpod, vast or lium"
         )));
     }
     cfg.require_cloud()
@@ -105,9 +105,10 @@ pub fn apply_defaults(
     let key = match o.provider.as_str() {
         "runpod" => "RUNPOD_API_KEY",
         "vast" => "VASTAI_API_KEY",
+        "lium" => "LIUM_API_KEY",
         _ => {
             return Err(Error::Config(format!(
-                "--provider: want runpod or vast, got {:?}",
+                "--provider: want runpod, vast or lium, got {:?}",
                 o.provider
             )));
         }

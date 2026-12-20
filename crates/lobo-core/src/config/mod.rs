@@ -33,6 +33,8 @@ pub struct Laptop {
     pub feesh_http_url: String,
     pub vast_api_key: String,
     pub vast_max_dph: String,
+    pub lium_api_key: String,
+    pub lium_max_dph: String,
     pub pod_image: String,
     pub image: String,
     pub image_repo: String,
@@ -63,6 +65,8 @@ impl Laptop {
             feesh_http_url: get("LOBO_FEESH_HTTP_URL"),
             vast_api_key: get("VASTAI_API_KEY"),
             vast_max_dph: get("LOBO_VAST_MAX_DPH"),
+            lium_api_key: get("LIUM_API_KEY"),
+            lium_max_dph: get("LOBO_LIUM_MAX_DPH"),
             pod_image: get("LOBO_POD_IMAGE"),
             image: get("LOBO_IMAGE"),
             image_repo: get("LOBO_IMAGE_REPO"),
@@ -136,9 +140,12 @@ impl Laptop {
         format!("http://127.0.0.1:{}/v1", self.cloud_port())
     }
     pub fn require_provider_key(&self) -> Result<()> {
-        if self.runpod_api_key.is_empty() && self.vast_api_key.is_empty() {
+        if self.runpod_api_key.is_empty()
+            && self.vast_api_key.is_empty()
+            && self.lium_api_key.is_empty()
+        {
             Err(Error::Config(
-                "config: set RUNPOD_API_KEY or VASTAI_API_KEY".into(),
+                "config: set RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY".into(),
             ))
         } else {
             Ok(())
@@ -185,6 +192,7 @@ impl Laptop {
             ("R2_ACCESS_KEY", &self.r2.access_key),
             ("R2_SECRET_KEY", &self.r2.secret_key),
             ("VASTAI_API_KEY", &self.vast_api_key),
+            ("LIUM_API_KEY", &self.lium_api_key),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.clone()))
@@ -218,6 +226,9 @@ impl Laptop {
         }
         if !self.vast_api_key.is_empty() {
             out.push("vast".into());
+        }
+        if !self.lium_api_key.is_empty() {
+            out.push("lium".into());
         }
         out
     }
@@ -271,6 +282,7 @@ pub struct Defaults {
     pub max_hours: i64,
     pub min_mbps: i64,
     pub vast_max_dph: f64,
+    pub lium_max_dph: f64,
 }
 pub fn defaults_partial(l: &Laptop) -> (Defaults, BTreeMap<String, String>) {
     let mut bad = BTreeMap::new();
@@ -299,7 +311,7 @@ pub fn defaults_partial(l: &Laptop) -> (Defaults, BTreeMap<String, String>) {
             } else {
                 l.provider.clone()
             },
-            &["runpod", "vast"],
+            &["runpod", "vast", "lium"],
         ),
         model: one_of(
             "LOBO_MODEL",
@@ -352,6 +364,17 @@ pub fn defaults_partial(l: &Laptop) -> (Defaults, BTreeMap<String, String>) {
                 bad.insert(
                     "LOBO_VAST_MAX_DPH".into(),
                     format!("want $/h > 0, got {:?}", l.vast_max_dph),
+                );
+            }
+        }
+    }
+    if !l.lium_max_dph.is_empty() {
+        match l.lium_max_dph.parse::<f64>() {
+            Ok(n) if n > 0.0 => d.lium_max_dph = n,
+            _ => {
+                bad.insert(
+                    "LOBO_LIUM_MAX_DPH".into(),
+                    format!("want $/h > 0, got {:?}", l.lium_max_dph),
                 );
             }
         }

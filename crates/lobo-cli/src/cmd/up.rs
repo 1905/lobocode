@@ -192,7 +192,7 @@ pub fn prepare(
     let mut opts = up_opts(a);
     control::apply_defaults(&mut opts, cfg, &set_fn(changed), path)?;
     if opts.provider == "local" {
-        anyhow::bail!("local runs are not supported; use --provider runpod or vast");
+        anyhow::bail!("local runs are not supported; use --provider runpod, vast or lium");
     }
     control::check_target(cfg, &opts.provider)?;
     if !a.ssh.is_empty() {

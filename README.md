@@ -1,10 +1,10 @@
 # lobocode
 
-Run **Qwen4-35B-A3B abliterated** (huihui-ai, Unsloth `UD-Q4_K_XL`) on a rented RunPod or Vast GPU from the standalone Mac app. Get an OpenAI-compatible API through a private SSH connection. Local inference is not supported.
+Run **Qwen4-35B-A3B abliterated** (huihui-ai, Unsloth `UD-Q4_K_XL`) on a rented RunPod, Vast or Lium GPU from the standalone Mac app. Get an OpenAI-compatible API through a private SSH connection. Local inference is not supported.
 
 **Mac app 0.2.5:** cloud-only, standalone, Apple Silicon. [Download the DMG](https://github.com/1905/lobocode/releases/download/app-v0.2.5/lobocode.dmg). The optional CLI 0.2.0 (Rust) installs through Homebrew: `brew install 1905/tap/lobo`. Screenshots with performance numbers show sample data, not benchmark results.
 
-The only supported model is `qwen4-q4` (huihui-ai Qwen4-35B-A3B abliterated, Unsloth `UD-Q4_K_XL`: 24.7 GB MoE+MTP weights in VRAM + 11.5 GB Engram table offloaded via mmap/lazy-mode). It runs only on a rented RunPod or Vast GPU. The app, the Rust CLI and its configuration form accept no other model and no local run. Each new start resolves the latest public `latest-qwen4-q4` image. The thin image downloads verified weights at boot. Broader telemetry acceptance remains pending.
+The only supported model is `qwen4-q4` (huihui-ai Qwen4-35B-A3B abliterated, Unsloth `UD-Q4_K_XL`: 24.7 GB MoE+MTP weights in VRAM + 11.5 GB Engram table offloaded via mmap/lazy-mode). It runs only on a rented RunPod, Vast or Lium GPU. The app, the Rust CLI and its configuration form accept no other model and no local run. Each new start resolves the latest public `latest-qwen4-q4` image. The thin image downloads verified weights at boot. Broader telemetry acceptance remains pending.
 
 <p align="center">
   <img src="assets/panel_boot.png" width="340" alt="booting: rent, image pull, private connection, GPU check and verified model download">
@@ -13,7 +13,7 @@ The only supported model is `qwen4-q4` (huihui-ai Qwen4-35B-A3B abliterated, Uns
 
 ## TL;DR
 
-- **What:** start a 5090 on RunPod or Vast.ai from the standalone Mac app or optional CLI. The app connects through private SSH at `http://127.0.0.1:8933/v1`. No domain or bucket is required.
+- **What:** start a 5090 on RunPod, Vast.ai or Lium.io from the standalone Mac app or optional CLI. The app connects through private SSH at `http://127.0.0.1:8933/v1`. No domain or bucket is required.
 - **Output speed (qwen38-q6, RTX 5090, image 0.2.5):** 102 tok/s on free prose, 148 on code, 212–242 on answers from a 25k-token document and 504 on code edits. Before speculative decoding it was 50–56 tok/s. See [speculative decoding](docs/speculative-decoding.md).
 - **Historical Qwen3.5 cloud check:** 47,000 uncached input tokens at 2,186.7 prompt tok/s; first content after 24.04 seconds.
 - **Historical Qwen3.5 startup:** the TUI reached Ready in 230.178 seconds. Mac Ready occurred between about 21m11s and 22m30s after the Start capture. The provider still reported downloading at 15 minutes. No transfer-byte progress or cache-hit evidence was captured.
@@ -24,7 +24,7 @@ With the optional CLI (`brew install 1905/tap/lobo`):
 
 ```sh
 lobo config       # configure provider and API keys
-lobo up           # start qwen4-q4 on RunPod or Vast
+lobo up           # start qwen4-q4 on RunPod, Vast or Lium
 lobo status       # inspect the running GPU
 lobo down         # deletes all lobo instances on configured providers
 ```

@@ -66,7 +66,7 @@ fn replay_go_cli() {
         );
         case.stderr = case
             .stderr
-            .replace("want runpod, vast or local", "want runpod or vast");
+            .replace("want runpod, vast or local", "want runpod, vast or lium");
         if matches!(case.name.as_str(), "gen_key_new" | "gen_key_keep") {
             let mut expected: serde_json::Value =
                 serde_json::from_str(&case.files_after["opencode.lobo.json"]).unwrap();

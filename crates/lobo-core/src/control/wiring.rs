@@ -1,11 +1,12 @@
 use super::*;
-use crate::provider::{runpod, vast};
+use crate::provider::{lium, runpod, vast};
 use std::path::PathBuf;
 pub struct Wiring {
     pub config_path: PathBuf,
     pub exe: PathBuf,
     /// Lives as long as the process, so every start in an app session shares it.
     pub vast_unready: vast::UnreadyMachines,
+    pub lium_unready: lium::UnreadyExecutors,
 }
 impl Wiring {
     pub fn new(config_path: PathBuf, exe: PathBuf) -> Self {
@@ -13,6 +14,7 @@ impl Wiring {
             config_path,
             exe,
             vast_unready: Default::default(),
+            lium_unready: Default::default(),
         }
     }
 }
@@ -35,6 +37,15 @@ pub fn providers_from_config(cfg: &Laptop, w: &Wiring) -> BTreeMap<String, Arc<d
         );
         vast.unready = w.vast_unready.clone();
         out.insert("vast".into(), Arc::new(vast));
+    }
+    if !cfg.lium_api_key.is_empty() {
+        let mut lium = lium::LiumProvider::new(
+            lium::Client::new(&cfg.lium_api_key),
+            cfg.lium_max_dph.parse().unwrap_or(0.0),
+            "",
+        );
+        lium.unready = w.lium_unready.clone();
+        out.insert("lium".into(), Arc::new(lium));
     }
     out
 }

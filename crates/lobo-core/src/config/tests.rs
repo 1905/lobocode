@@ -43,7 +43,16 @@ fn load_laptop_full() {
     assert_eq!(l.domain, "lobo.x.cc");
     l.require_r2().unwrap();
     l.require_cloud().unwrap();
-    assert_eq!(l.secret_values().len(), 6);
+    assert_eq!(l.secret_values().len(), 7);
+}
+#[test]
+fn load_laptop_lium_only() {
+    let l = load("LOBO_API_KEY=sk\nLIUM_API_KEY=lk\nLOBO_LIUM_MAX_DPH=0.80\n").unwrap();
+    assert_eq!(l.lium_api_key, "lk");
+    assert_eq!(l.providers(), ["lium"]);
+    assert_eq!(l.default_provider(), "lium");
+    assert_eq!(l.defaults().unwrap().lium_max_dph, 0.80);
+    l.require_cloud().unwrap();
 }
 #[test]
 fn load_laptop_vast_only() {
@@ -72,7 +81,7 @@ fn load_laptop_legacy_local_only_requires_cloud_credentials() {
     let l = load("LOBO_API_KEY=sk-x\nLOBO_PROVIDER=local\n").unwrap();
     assert_eq!(l.provider, "runpod");
     let e = l.require_cloud().unwrap_err().to_string();
-    assert!(e.contains("RUNPOD_API_KEY or VASTAI_API_KEY"));
+    assert!(e.contains("RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY"));
     assert!(load("LOBO_API_KEY=sk-x\nLOBO_WEIGHTS_DIR=/w\n").is_ok());
 }
 #[test]
@@ -86,7 +95,7 @@ fn require_cloud() {
     let mut l = Laptop::default();
     assert_eq!(
         l.require_cloud().unwrap_err().to_string(),
-        "config: set RUNPOD_API_KEY or VASTAI_API_KEY"
+        "config: set RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY"
     );
     l.cf_tunnel_token = "t".into();
     l.domain = "d".into();

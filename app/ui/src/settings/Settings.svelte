@@ -83,6 +83,7 @@
     ['LOBO_IDLE_MIN', 'idle min', '30'],
     ['LOBO_MAX_HOURS', 'max hours', '12'],
     ['LOBO_VAST_MAX_DPH', 'vast max $/h', '1.20'],
+    ['LOBO_LIUM_MAX_DPH', 'lium max $/h', '1.20'],
   ];
   async function attempt(f: () => Promise<unknown>) {
     try {
@@ -293,7 +294,7 @@
     >
       <section>
         <h2 class="copper">// providers (one is enough)</h2>
-        {#each [['RUNPOD_API_KEY', 'runpod key'], ['VASTAI_API_KEY', 'vast key']] as [key, label]}<label
+        {#each [['RUNPOD_API_KEY', 'runpod key'], ['VASTAI_API_KEY', 'vast key'], ['LIUM_API_KEY', 'lium key']] as [key, label]}<label
             class="field"
             ><span>{label}</span><input
               aria-label={label}

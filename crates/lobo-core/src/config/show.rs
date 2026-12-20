@@ -13,6 +13,7 @@ pub const PLAIN_KEYS: &[&str] = &[
     "LOBO_MIN_MBPS",
     "LOBO_CLOUD",
     "LOBO_VAST_MAX_DPH",
+    "LOBO_LIUM_MAX_DPH",
     "LOBO_POD_IMAGE",
     "LOBO_IMAGE",
     "LOBO_IMAGE_REPO",

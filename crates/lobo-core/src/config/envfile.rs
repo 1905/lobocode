@@ -13,7 +13,7 @@ pub struct LayoutGroup {
 pub const LAYOUT: &[LayoutGroup] = &[
     LayoutGroup {
         title: "providers (at least one)",
-        keys: &["RUNPOD_API_KEY", "VASTAI_API_KEY"],
+        keys: &["RUNPOD_API_KEY", "VASTAI_API_KEY", "LIUM_API_KEY"],
     },
     LayoutGroup {
         title: "access",
@@ -35,6 +35,7 @@ pub const LAYOUT: &[LayoutGroup] = &[
             "LOBO_MAX_HOURS",
             "LOBO_CLOUD",
             "LOBO_VAST_MAX_DPH",
+            "LOBO_LIUM_MAX_DPH",
         ],
     },
 ];
@@ -90,7 +91,7 @@ pub fn save(path: &Path, set: &BTreeMap<String, String>) -> Result<()> {
     if !set.contains_key("LOBO_MODEL")
         && old
             .get("LOBO_MODEL")
-            .is_some_and(|v| matches!(v.as_str(), "q6" | "q8"))
+            .is_some_and(|v| matches!(v.as_str(), "q6" | "q8" | "qwen38-q6"))
     {
         set.insert("LOBO_MODEL".into(), lobo_proto::DEFAULT_MODEL.into());
     }

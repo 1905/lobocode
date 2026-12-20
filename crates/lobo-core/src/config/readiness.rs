@@ -56,12 +56,14 @@ pub fn validate_set(set: &BTreeMap<String, String>) -> std::result::Result<(), S
     if let Some(v) = set.get("LOBO_IMAGE").filter(|v| !v.trim().is_empty()) {
         crate::images::ImageRef::parse(v).map_err(|e| format!("LOBO_IMAGE: {e}"))?;
     }
-    if let Some(v) = set.get("LOBO_VAST_MAX_DPH")
-        && !v.is_empty()
-        && v.parse::<f64>()
-            .map_or(true, |n| !n.is_finite() || n <= 0.0)
-    {
-        return Err("LOBO_VAST_MAX_DPH: a price like 1.20".into());
+    for key in ["LOBO_VAST_MAX_DPH", "LOBO_LIUM_MAX_DPH"] {
+        if let Some(v) = set.get(key)
+            && !v.is_empty()
+            && v.parse::<f64>()
+                .map_or(true, |n| !n.is_finite() || n <= 0.0)
+        {
+            return Err(format!("{key}: a price like 1.20"));
+        }
     }
     if set
         .get("LOBO_DOMAIN")
@@ -79,9 +81,9 @@ pub(super) fn validate_selection(
         lobo_proto::catalog::get(v).map_err(|e| format!("LOBO_MODEL: {e}"))?;
     }
     if let Some(v) = set.get("LOBO_PROVIDER")
-        && !matches!(v.as_str(), "" | "runpod" | "vast")
+        && !matches!(v.as_str(), "" | "runpod" | "vast" | "lium")
     {
-        return Err("LOBO_PROVIDER: want runpod or vast".into());
+        return Err("LOBO_PROVIDER: want runpod, vast or lium".into());
     }
     Ok(())
 }
@@ -177,10 +179,10 @@ mod tests {
             let set = BTreeMap::from([("LOBO_PROVIDER".into(), provider.into())]);
             assert_eq!(
                 validate_set(&set).unwrap_err(),
-                "LOBO_PROVIDER: want runpod or vast"
+                "LOBO_PROVIDER: want runpod, vast or lium"
             );
         }
-        for provider in ["", "runpod", "vast"] {
+        for provider in ["", "runpod", "vast", "lium"] {
             validate_set(&BTreeMap::from([
                 ("LOBO_PROVIDER".into(), provider.into()),
                 ("LOBO_MODEL".into(), DEFAULT_MODEL.into()),

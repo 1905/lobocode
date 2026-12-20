@@ -176,12 +176,12 @@ async fn gates_reject_before_dependencies() {
         (
             "down",
             "LOBO_API_KEY=sk\n",
-            "RUNPOD_API_KEY or VASTAI_API_KEY",
+            "RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY",
         ),
         (
             "status",
             "LOBO_API_KEY=sk\n",
-            "RUNPOD_API_KEY or VASTAI_API_KEY",
+            "RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY",
         ),
         ("release", "LOBO_API_KEY=sk\n", "R2_"),
     ] {

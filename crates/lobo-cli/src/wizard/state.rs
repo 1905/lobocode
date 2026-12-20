@@ -1,15 +1,17 @@
 use lobo_core::config::mask;
 use std::collections::BTreeMap;
 
-pub const SECRETS: [&str; 4] = [
+pub const SECRETS: [&str; 5] = [
     "RUNPOD_API_KEY",
     "VASTAI_API_KEY",
+    "LIUM_API_KEY",
     "LOBO_API_KEY",
     "CF_TUNNEL_TOKEN",
 ];
-pub const SUMMARY_ROWS: [(&str, &str); 11] = [
+pub const SUMMARY_ROWS: [(&str, &str); 13] = [
     ("RUNPOD_API_KEY", "RunPod key"),
     ("VASTAI_API_KEY", "Vast key"),
+    ("LIUM_API_KEY", "Lium key"),
     ("LOBO_CONNECTION", "Connection"),
     ("LOBO_API_KEY", "LOBO API key"),
     ("LOBO_PROVIDER", "Default provider"),
@@ -19,6 +21,7 @@ pub const SUMMARY_ROWS: [(&str, &str); 11] = [
     ("LOBO_MAX_HOURS", "Max hours"),
     ("LOBO_CLOUD", "RunPod cloud"),
     ("LOBO_VAST_MAX_DPH", "Vast max $/h"),
+    ("LOBO_LIUM_MAX_DPH", "Lium max $/h"),
 ];
 pub fn resolve_secret(old: &str, typed: &str) -> String {
     match typed.trim() {
@@ -36,6 +39,7 @@ pub struct WizardState {
     pub cur: BTreeMap<String, String>,
     pub runpod: String,
     pub vast: String,
+    pub lium: String,
     pub tunnel: String,
     pub api_key: String,
     pub domain: String,
@@ -47,6 +51,7 @@ pub struct WizardState {
     pub idle: String,
     pub max_h: String,
     pub vast_dph: String,
+    pub lium_dph: String,
     pub save: bool,
 }
 impl WizardState {
@@ -69,6 +74,7 @@ impl WizardState {
             idle: get("LOBO_IDLE_MIN"),
             max_h: get("LOBO_MAX_HOURS"),
             vast_dph: get("LOBO_VAST_MAX_DPH"),
+            lium_dph: get("LOBO_LIUM_MAX_DPH"),
             cur,
             save: true,
             ..Default::default()
@@ -87,13 +93,25 @@ impl WizardState {
     pub fn vast_key(&self) -> String {
         resolve_secret(self.current("VASTAI_API_KEY"), &self.vast)
     }
-    pub fn both_keys(&self) -> bool {
-        !self.runpod_key().is_empty() && !self.vast_key().is_empty()
+    pub fn lium_key(&self) -> String {
+        resolve_secret(self.current("LIUM_API_KEY"), &self.lium)
+    }
+    pub fn multi_keys(&self) -> bool {
+        [
+            !self.runpod_key().is_empty(),
+            !self.vast_key().is_empty(),
+            !self.lium_key().is_empty(),
+        ]
+        .into_iter()
+        .filter(|b| *b)
+        .count()
+            >= 2
     }
     pub fn result(&self, new_key: &str) -> BTreeMap<String, String> {
         let mut out: BTreeMap<String, String> = [
             ("RUNPOD_API_KEY", self.runpod_key()),
             ("VASTAI_API_KEY", self.vast_key()),
+            ("LIUM_API_KEY", self.lium_key()),
             (
                 "CF_TUNNEL_TOKEN",
                 resolve_secret(self.current("CF_TUNNEL_TOKEN"), &self.tunnel),
@@ -116,12 +134,13 @@ impl WizardState {
             ("LOBO_PROVIDER", String::new()),
             ("LOBO_CLOUD", String::new()),
             ("LOBO_VAST_MAX_DPH", String::new()),
+            ("LOBO_LIUM_MAX_DPH", String::new()),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v))
         .collect();
         out.insert("LOBO_CONNECTION".into(), "ssh".into());
-        if self.both_keys() {
+        if self.multi_keys() {
             out.insert("LOBO_PROVIDER".into(), self.provider.clone());
         }
         if !out["RUNPOD_API_KEY"].is_empty() {
@@ -129,6 +148,9 @@ impl WizardState {
         }
         if !out["VASTAI_API_KEY"].is_empty() {
             out.insert("LOBO_VAST_MAX_DPH".into(), self.vast_dph.trim().into());
+        }
+        if !out["LIUM_API_KEY"].is_empty() {
+            out.insert("LOBO_LIUM_MAX_DPH".into(), self.lium_dph.trim().into());
         }
         for (k, default) in [
             ("LOBO_MIN_MBPS", "100"),
@@ -139,6 +161,7 @@ impl WizardState {
             ("LOBO_CLOUD", "secure"),
             ("LOBO_PROVIDER", "runpod"),
             ("LOBO_VAST_MAX_DPH", "1.20"),
+            ("LOBO_LIUM_MAX_DPH", "1.20"),
         ] {
             if out[k] == default || out[k] == "0" {
                 out.insert(k.into(), String::new());

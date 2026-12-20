@@ -81,15 +81,15 @@ test('pod image starts from the effective image and clears to the default', () =
 test('provider targets and saved text', () => {
   const r = {
     local_supported: true,
-    providers: ['local', 'runpod', 'unknown', 'vast'],
+    providers: ['local', 'runpod', 'unknown', 'vast', 'lium'],
   } as Readiness;
   expect(providerTargets(r)).toEqual({
-    options: ['runpod', 'vast'],
+    options: ['runpod', 'vast', 'lium'],
     def: 'runpod',
   });
   expect(providerTargets({ ...r, providers: [] })).toBeNull();
   expect(providerTargets({ ...r, providers: ['local'] })).toBeNull();
-  expect(cloudProviders(r.providers)).toEqual(['runpod', 'vast']);
+  expect(cloudProviders(r.providers)).toEqual(['runpod', 'vast', 'lium']);
   const fields = loadFields();
   fields.plain.LOBO_PROVIDER = 'local';
   expect(pickerValue(fields, 'LOBO_PROVIDER', 'runpod')).toBe('runpod');
