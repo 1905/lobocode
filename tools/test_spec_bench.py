@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import re
 import unittest
 
@@ -33,10 +34,79 @@ class Pure(unittest.TestCase):
         self.assertNotEqual(a, sb.output_sha({"content": "", "tool_calls": [{**call, "function": {
             "name": "read_file", "arguments": "{\"path\": \"b\"}"}}]}))
 
+    def test_merge_args_replaces_overridden_single_value_flags(self):
+        merged = sb.merge_args(
+            sb.BASE_ARGS,
+            ["--load-mode", "none", "--lazy-mode", "off", "-ctk", "f16", "-ctv", "f16", "-ub", "1024"],
+        )
+        self.assertNotIn("mmap", merged)
+        self.assertNotIn("--cache-type-k", merged)
+        self.assertNotIn("--cache-type-v", merged)
+        self.assertEqual(merged.count("--load-mode"), 1)
+        self.assertEqual(merged.count("--lazy-mode"), 1)
+        self.assertIn("-ot", merged)
+        self.assertIn("per_layer_token_embd=CPU", merged)
+        self.assertEqual(merged[-6:], ["-ctk", "f16", "-ctv", "f16", "-ub", "1024"])
+
+    def test_parse_sse_lines_tracks_ttft_reasoning_and_tool_calls(self):
+        times = iter([10.5, 11.2, 11.8, 12.1])
+        chunks = [
+            {"choices": [{"delta": {"reasoning_content": "plan "}}]},
+            {"choices": [{"delta": {"content": "hello "}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                                    "function": {"name": "read_file", "arguments": "{\"path\":"}}]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "\"src/main.rs\"}"}}]},
+                          "finish_reason": "tool_calls"}],
+             "timings": {"predicted_per_second": 123.4, "prompt_ms": 400.0}},
+        ]
+        lines = [f"data: {json.dumps(c)}\n".encode() for c in chunks] + [b"data: [DONE]\n"]
+        msg, timings, _usage, finish_reason, ttft_s, first_answer_s = sb.parse_sse_lines(
+            lines, t0=10.0, clock=lambda: next(times)
+        )
+        self.assertEqual(msg["reasoning_content"], "plan ")
+        self.assertEqual(msg["content"], "hello ")
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "read_file")
+        self.assertEqual(json.loads(msg["tool_calls"][0]["function"]["arguments"]), {"path": "src/main.rs"})
+        self.assertEqual(finish_reason, "tool_calls")
+        self.assertAlmostEqual(ttft_s, 0.5)
+        self.assertAlmostEqual(first_answer_s, 1.2)
+        self.assertEqual(timings["predicted_per_second"], 123.4)
+
+    def test_extract_ssh_addr_v2_and_legacy(self):
+        self.assertEqual(
+            sb.extract_ssh_addr({"ssh": {"direct": {"host": "1.2.3.4", "port": 22022}}}),
+            ("1.2.3.4", 22022),
+        )
+        self.assertEqual(
+            sb.extract_ssh_addr({"runtime": {"ports": [{"ip": "5.6.7.8", "private": 22, "public": 31000}]}}),
+            ("5.6.7.8", 31000),
+        )
+        self.assertEqual(
+            sb.extract_ssh_addr({"publicIp": "9.9.9.9", "portMappings": {"22": 40000}}),
+            ("9.9.9.9", 40000),
+        )
+
+    def test_parse_stage_spec(self):
+        self.assertEqual(
+            sb.parse_stage_spec("dymoo/Qwen4-35B-A3B-DFlash2:gguf/file.gguf"),
+            ("dymoo/Qwen4-35B-A3B-DFlash2", "gguf/file.gguf", "file.gguf"),
+        )
+        self.assertEqual(
+            sb.parse_stage_spec("org/repo:sub/a.gguf:custom.gguf"),
+            ("org/repo", "sub/a.gguf", "custom.gguf"),
+        )
+
     def test_summarize_without_prompt_rates(self):
         r = row("off", "W1", 50)
         r["prompt_per_second"] = None
         self.assertIsNone(sb.summarize([r])[("sweep", "off", "W1", "greedy")]["prompt_tok_s"])
+
+    def test_summarize_prefers_streamed_ttft(self):
+        r = row("off", "W1", 50, ttft_s=0.123, first_answer_s=0.456)
+        s = sb.summarize([r])[("sweep", "off", "W1", "greedy")]
+        self.assertAlmostEqual(s["ttft_s"], 0.123)
+        self.assertAlmostEqual(s["cold_ttft_s"], 0.123)
+        self.assertAlmostEqual(s["first_answer_s"], 0.456)
 
     def test_summarize_drops_warmup_and_errors(self):
         rows = [row("off", "W1", 999, rep=0, warmup=True), row("off", "W1", 50),
