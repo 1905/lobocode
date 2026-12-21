@@ -104,7 +104,9 @@ class Pure(unittest.TestCase):
 
     def test_base_args_mirror_agent(self):
         src = (sb.ROOT / "crates/lobo-agent/src/process.rs").read_text()
-        body = src[src.index("pub fn to_args"):src.index(".into_iter()", src.index("pub fn to_args"))]
+        start = src.index("pub fn to_args")
+        end = src.index("args.extend(self.spec.args());", start)
+        body = src[start:end]
         rust = re.findall(r'^\s*"([^"]+)",$', body, re.M)
         # The Rust list binds model, alias, host, port and ctx from fields; the bench fills them in.
         fixed = [a for i, a in enumerate(sb.BASE_ARGS)

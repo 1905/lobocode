@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (fork)
+
+- A start rents another GPU when the pod's GPU stays above 50 % utilization for 35 s (two agent samples) while the weights download or verify. The model is not loaded then, so the load is someone else's. A Vast RTX 5090 (machine 145858) showed 100 % in every sample while our idle model ran at 17.7 tok/s on prose instead of 102.2. The check runs in the app and needs no new image; load that starts after the download is not detected.
+- Vast: a start no longer rents a machine that did not reach Ready earlier in the same app session (a failed or cancelled start). Earlier, only a replacement within one start skipped the tried offer, so the same machine came back through another offer or on the next start: one host with a stalled image pull was rented on three starts in a row. A machine that reached Ready stays available; an app restart clears the list. The start log names each skipped offer and its machine; when every offer is skipped, the no-capacity error says how many.
+- Settings → Defaults has a `pod image` field (`LOBO_IMAGE`, default `ghcr.io/1905/lobocode:latest-qwen38-q6`) to test other builds. It takes a GHCR tag, resolved to a digest before each start, or a digest. A saved `LOBO_IMAGE_REPO` still works and becomes `LOBO_IMAGE` on the next save.
+
 ## App 0.2.5, image 0.2.6, CLI 0.2.0 — 2026-10-31
 
 Published: app `app-v0.2.5` (DMG sha256 in `SHA256SUMS`), CLI `v0.2.0` (Homebrew `1905/tap/lobo`, four archives), image `latest-qwen38-q6` = `sha256:9e844775378310a06675adff793d83e6a17965d2a575cb41be15b3b8302dcaa0` from `9ddbcad`. Live check: RunPod Secure RTX 5090 with a legacy Cloudflare configuration connected over SSH, Ready in 80 s, chat and tool call passed, 145.6 tok/s on code. Rollback image: `sha256:7b53f3158c91042cf8ce6375c9a4f24918f894db7b353d32025e574aa8a51604` (0.2.5).

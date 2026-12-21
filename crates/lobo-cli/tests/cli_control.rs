@@ -246,11 +246,11 @@ async fn up_command_modes_defaults_and_report() {
         let (code, out, err) = f.invoke(&args).await;
         assert_eq!(code, 0, "{err}");
         let s = f.rp.state.lock().unwrap();
-        assert_eq!(s.created[0].opts.model, "qwen38-q6");
+        assert_eq!(s.created[0].opts.model, "qwen4-q4");
         assert_eq!(s.created[0].opts.ctx, 65536);
         assert_eq!(
             s.created[0].opts.image,
-            "public-image-qwen38-q6@sha256:fixture"
+            "public-image-qwen4-q4@sha256:fixture"
         );
         assert!(s.deleted.is_empty());
         // Frozen Go output still checks the event contract. Rust cloud starts
@@ -262,7 +262,7 @@ async fn up_command_modes_defaults_and_report() {
         let adapt = |text: String| {
             text.replace(
                 ", release 2026.09.23-1, q8 ctx 8192",
-                ", qwen38-q6 ctx 65536",
+                ", qwen4-q4 ctx 65536",
             )
             .replace("COMMUNITY", "SECURE")
         };

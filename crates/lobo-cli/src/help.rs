@@ -21,7 +21,7 @@ pub fn root_help(w: &mut dyn Write, color: bool, have_config: bool, path: &Path)
     )?;
     writeln!(
         w,
-        "Rent an RTX 5090 on RunPod or Vast.ai and serve Qwen3.8-27B behind an OpenAI-compatible API.\nPods delete themselves when idle or expired."
+        "Rent an RTX 5090 on RunPod or Vast.ai and serve Qwen4-35B-A3B behind an OpenAI-compatible API.\nPods delete themselves when idle or expired."
     )?;
     if !have_config {
         writeln!(

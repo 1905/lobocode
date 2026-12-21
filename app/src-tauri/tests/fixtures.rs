@@ -13,7 +13,8 @@ fn config() -> (ConfigShow, Readiness) {
         ("LOBO_CLOUD_PORT", "8933"),
         ("LOBO_API_KEY", "sk-9…7e4d"),
         ("LOBO_PROVIDER", "vast"),
-        ("LOBO_MODEL", "qwen38-q6"),
+        ("LOBO_MODEL", "qwen4-q4"),
+        ("LOBO_IMAGE", "ghcr.io/1905/lobocode:latest-qwen4-q4"),
     ]
     .into_iter()
     .map(|(k, v)| (k.into(), v.into()))
@@ -30,7 +31,7 @@ fn config() -> (ConfigShow, Readiness) {
         ready: true,
         providers: vec!["runpod".into(), "vast".into()],
         default_provider: "vast".into(),
-        default_model: "qwen38-q6".into(),
+        default_model: "qwen4-q4".into(),
         ..Default::default()
     };
     (c, r)
@@ -87,7 +88,7 @@ fn running() -> Snap {
                 gen_tokens_total: 115498,
                 ..Default::default()
             }),
-            model: "qwen38-q6".into(),
+            model: "qwen4-q4".into(),
             ctx: 65536,
             ..Default::default()
         }),

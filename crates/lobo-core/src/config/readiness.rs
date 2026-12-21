@@ -53,12 +53,17 @@ pub fn validate_set(set: &BTreeMap<String, String>) -> std::result::Result<(), S
             return Err(format!("{key}: whole number ≥ {min}, or empty"));
         }
     }
-    if let Some(v) = set.get("LOBO_VAST_MAX_DPH")
-        && !v.is_empty()
-        && v.parse::<f64>()
-            .map_or(true, |n| !n.is_finite() || n <= 0.0)
-    {
-        return Err("LOBO_VAST_MAX_DPH: a price like 1.20".into());
+    if let Some(v) = set.get("LOBO_IMAGE").filter(|v| !v.trim().is_empty()) {
+        crate::images::ImageRef::parse(v).map_err(|e| format!("LOBO_IMAGE: {e}"))?;
+    }
+    for key in ["LOBO_VAST_MAX_DPH", "LOBO_LIUM_MAX_DPH"] {
+        if let Some(v) = set.get(key)
+            && !v.is_empty()
+            && v.parse::<f64>()
+                .map_or(true, |n| !n.is_finite() || n <= 0.0)
+        {
+            return Err(format!("{key}: a price like 1.20"));
+        }
     }
     if set
         .get("LOBO_DOMAIN")
@@ -76,9 +81,9 @@ pub(super) fn validate_selection(
         lobo_proto::catalog::get(v).map_err(|e| format!("LOBO_MODEL: {e}"))?;
     }
     if let Some(v) = set.get("LOBO_PROVIDER")
-        && !matches!(v.as_str(), "" | "runpod" | "vast")
+        && !matches!(v.as_str(), "" | "runpod" | "vast" | "lium")
     {
-        return Err("LOBO_PROVIDER: want runpod or vast".into());
+        return Err("LOBO_PROVIDER: want runpod, vast or lium".into());
     }
     Ok(())
 }
@@ -154,22 +159,30 @@ mod tests {
             assert!(check("LOBO_VAST_MAX_DPH", v).is_err());
         }
         check("LOBO_VAST_MAX_DPH", "1.20").unwrap();
+        for v in ["", "ghcr.io/sandquattro/lobocode:test-q5"] {
+            check("LOBO_IMAGE", v).unwrap();
+        }
+        assert!(
+            check("LOBO_IMAGE", "docker.io/sandquattro/lobocode:test")
+                .unwrap_err()
+                .starts_with("LOBO_IMAGE: want ghcr.io/")
+        );
     }
 
     #[test]
     fn explicit_model_and_provider_selections_reject_retired_values() {
-        for model in ["q6", "q8", "unknown"] {
+        for model in ["q6", "q8", "qwen38-q6", "unknown"] {
             let set = BTreeMap::from([("LOBO_MODEL".into(), model.into())]);
-            assert!(validate_set(&set).unwrap_err().contains("valid: qwen38-q6"));
+            assert!(validate_set(&set).unwrap_err().contains("valid: qwen4-q4"));
         }
         for provider in ["local", "unknown"] {
             let set = BTreeMap::from([("LOBO_PROVIDER".into(), provider.into())]);
             assert_eq!(
                 validate_set(&set).unwrap_err(),
-                "LOBO_PROVIDER: want runpod or vast"
+                "LOBO_PROVIDER: want runpod, vast or lium"
             );
         }
-        for provider in ["", "runpod", "vast"] {
+        for provider in ["", "runpod", "vast", "lium"] {
             validate_set(&BTreeMap::from([
                 ("LOBO_PROVIDER".into(), provider.into()),
                 ("LOBO_MODEL".into(), DEFAULT_MODEL.into()),

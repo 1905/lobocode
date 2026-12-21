@@ -7,11 +7,13 @@ export const PLAIN_KEYS = [
   'LOBO_IDLE_MIN',
   'LOBO_MAX_HOURS',
   'LOBO_VAST_MAX_DPH',
+  'LOBO_LIUM_MAX_DPH',
   'LOBO_PROVIDER',
   'LOBO_MODEL',
+  'LOBO_IMAGE',
   'LOBO_CLOUD',
 ];
-export const SECRET_KEYS = ['RUNPOD_API_KEY', 'VASTAI_API_KEY'];
+export const SECRET_KEYS = ['RUNPOD_API_KEY', 'VASTAI_API_KEY', 'LIUM_API_KEY'];
 export type Fields = {
   secrets: Record<string, string>;
   plain: Record<string, string>;
@@ -46,7 +48,7 @@ export function changes(f: Fields, current: Record<string, string>) {
 export const secretHint = (c: ConfigShow | undefined, key: string) =>
   c?.values[key] ? `${c.values[key]}  (empty = keep, - = remove)` : 'not set';
 export const cloudProviders = (providers: string[]) =>
-  providers.filter((provider) => ['runpod', 'vast'].includes(provider));
+  providers.filter((provider) => ['runpod', 'vast', 'lium'].includes(provider));
 export function providerTargets(r: Readiness) {
   const options = cloudProviders(r.providers);
   return options.length > 1

@@ -161,6 +161,23 @@ impl PodApi for VastSelf {
         Ok(data["instances"].is_null())
     }
 }
+/// Lium does not inject a pod-scoped delete credential into containers and
+/// account keys never enter the pod. Hard lifetime is enforced server-side via
+/// `termination_hours`, and the client deletes pods that fail during boot.
+pub struct LiumSelf;
+#[async_trait]
+impl PodApi for LiumSelf {
+    async fn terminate(&self) -> Result<()> {
+        tracing::info!(
+            service = "lobo-agent",
+            "lium has no in-pod delete credential; stopping agent (server termination_hours active)"
+        );
+        Ok(())
+    }
+    async fn gone(&self) -> Result<bool> {
+        Ok(true)
+    }
+}
 pub fn self_api(
     provider: &str,
     rp_id: &str,
@@ -168,7 +185,9 @@ pub fn self_api(
     vast_id: &str,
     vast_key: &str,
 ) -> Option<Arc<dyn PodApi>> {
-    if provider == "vast" {
+    if provider == "lium" {
+        Some(Arc::new(LiumSelf))
+    } else if provider == "vast" {
         if vast_id.is_empty() || vast_key.is_empty() {
             None
         } else {
@@ -355,6 +374,7 @@ mod tests {
         assert!(self_api("vast", "p", "k", "", "").is_none());
         assert!(self_api("vast", "", "", "1", "v").is_some());
         assert!(self_api("vast", "", "", "bad", "v").is_none());
+        assert!(self_api("lium", "", "", "", "").is_some());
         let clean = crate::process::CleanEnv::filter(
             [
                 ("RUNPOD_API_KEY", "k"),

@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Result;
 
+pub mod lium;
 pub mod runpod;
 pub mod vast;
 
@@ -52,9 +53,11 @@ pub trait Provider: Send + Sync {
     async fn list(&self) -> Result<Vec<Instance>>;
     async fn get(&self, id: &str) -> Result<Instance>;
     async fn delete(&self, id: &str) -> Result<()>;
+    /// The rented instance reached Ready.
+    fn mark_ready(&self, _id: &str) {}
     /// Delete only the provider instance selected by an owned operation.
     async fn delete_owned(&self, id: &str, boot_id: &str) -> Result<()> {
-        if boot_id.is_empty() || !matches!(self.name(), "runpod" | "vast") {
+        if boot_id.is_empty() || !matches!(self.name(), "runpod" | "vast" | "lium") {
             return Err(crate::Error::Other(
                 "runtime identity cannot be verified".into(),
             ));
@@ -81,7 +84,7 @@ pub(crate) fn fixture_opts() -> CreateOpts {
         model_url: "https://b/m.gguf".into(),
         lobo_api_key: "sk".into(),
         cf_tunnel_token: "tok".into(),
-        model: "qwen38-q6".into(),
+        model: "qwen4-q4".into(),
         ctx: 8192,
         idle_min: 30,
         expires_at: "2026-09-23T22:00:00Z".parse().unwrap(),

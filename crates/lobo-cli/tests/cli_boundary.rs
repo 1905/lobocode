@@ -150,7 +150,7 @@ async fn retired_entrypoints_and_flags_reject_before_dependencies() {
 fn explicit_context_overrides_invalid_saved_context() {
     let cfg = Laptop {
         runpod_api_key: "rp".into(),
-        model: "qwen38-q6".into(),
+        model: "qwen4-q4".into(),
         ctx: "100".into(),
         ..Default::default()
     };
@@ -162,7 +162,7 @@ fn explicit_context_overrides_invalid_saved_context() {
         panic!()
     };
     let opts = lobo_cli::cmd::up::prepare(&args, &changed, &cfg, Path::new("config")).unwrap();
-    assert_eq!(opts.model, "qwen38-q6");
+    assert_eq!(opts.model, "qwen4-q4");
     assert_eq!(opts.ctx, 8192);
 }
 #[tokio::test]
@@ -176,12 +176,12 @@ async fn gates_reject_before_dependencies() {
         (
             "down",
             "LOBO_API_KEY=sk\n",
-            "RUNPOD_API_KEY or VASTAI_API_KEY",
+            "RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY",
         ),
         (
             "status",
             "LOBO_API_KEY=sk\n",
-            "RUNPOD_API_KEY or VASTAI_API_KEY",
+            "RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY",
         ),
         ("release", "LOBO_API_KEY=sk\n", "R2_"),
     ] {

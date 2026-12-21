@@ -15,11 +15,11 @@
     ],
     "catalog": [
       {
-        "id": "qwen38-q6",
-        "name": "qwen3.8-27b abliterated",
-        "quant": "Q6_K",
-        "repo": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
-        "size": 22430999840
+        "id": "qwen4-q4",
+        "name": "qwen4-35b-a3b abliterated",
+        "quant": "UD-Q4_K_XL",
+        "repo": "huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF",
+        "size": 36239364384
       }
     ],
     "config": {
@@ -37,14 +37,14 @@
     "log_tail": [],
     "logging_error": null,
     "menu_text": "setup",
-    "model": "qwen38-q6",
+    "model": "qwen4-q4",
     "phase": {
       "kind": "no_config"
     },
     "provider": "runpod",
     "readiness": {
       "cloud_ready": false,
-      "default_model": "qwen38-q6",
+      "default_model": "qwen4-q4",
       "default_provider": "runpod",
       "error": null,
       "exists": false,

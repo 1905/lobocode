@@ -76,7 +76,7 @@ class SamePromptHarness(bounded.Harness):
         self.progress = progress
 
     def ready(self):
-        bounded.require(self.runtime.model == "qwen38-q6", "diagnostic_model_mismatch")
+        bounded.require(self.runtime.model == "qwen4-q4", "diagnostic_model_mismatch")
         status = super().ready()
         bounded.require(type(status.get("ctx")) is int and status["ctx"] == CONTEXT_TOKENS,
                         "diagnostic_context_mismatch")
@@ -153,7 +153,7 @@ def self_test():
         seen = []
 
         class FakeRuntime:
-            pid, boot, start, model = 123, "fake-boot", 456, "qwen38-q6"
+            pid, boot, start, model = 123, "fake-boot", 456, "qwen4-q4"
             completed = False
 
             def unchanged(self):
@@ -182,7 +182,7 @@ def self_test():
             def route(self, payload):
                 seen.append((self.path, payload))
                 if self.path == "/api/status":
-                    self.answer({"stage": "ready", "boot_id": "fake-boot", "model": "qwen38-q6",
+                    self.answer({"stage": "ready", "boot_id": "fake-boot", "model": "qwen4-q4",
                                  "ctx": 8192 if scenario == "context" else CONTEXT_TOKENS})
                 elif self.path == "/api/version":
                     self.answer({"git_sha": "abcdef123456"})

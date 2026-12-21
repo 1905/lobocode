@@ -360,15 +360,15 @@ test('Clients bounds reason and warnings without truncating the submitted file p
 });
 test('model labels, options and caption come from the catalog', () => {
   const catalog = f('off').state.catalog;
-  expect(catalog.map((m) => m.id)).toEqual(['qwen38-q6']);
-  const [qwen38] = catalog;
-  expect(view.modelLabel(qwen38)).toBe('qwen3.8-27b abliterated · q6_k');
-  expect(view.modelOption(qwen38)).toBe(
-    'qwen3.8-27b abliterated · q6_k · 22.4 GB',
+  expect(catalog.map((m) => m.id)).toEqual(['qwen4-q4']);
+  const [qwen4] = catalog;
+  expect(view.modelLabel(qwen4)).toBe('qwen4-35b-a3b abliterated · ud-q4_k_xl');
+  expect(view.modelOption(qwen4)).toBe(
+    'qwen4-35b-a3b abliterated · ud-q4_k_xl · 36.2 GB',
   );
-  expect(view.modelCaption(qwen38)).toBe(
-    'huihui-ai · Q6_K · fits RTX 5090 with 65k context',
+  expect(view.modelCaption(qwen4)).toBe(
+    'huihui-ai · UD-Q4_K_XL · fits RTX 5090 with 65k context',
   );
-  expect(f('off').state.model).toBe('qwen38-q6');
-  expect(f('setup').state.model).toBe('qwen38-q6');
+  expect(f('off').state.model).toBe('qwen4-q4');
+  expect(f('setup').state.model).toBe('qwen4-q4');
 });

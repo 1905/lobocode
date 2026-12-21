@@ -24,7 +24,7 @@ enum Command {
         seconds: u64,
         #[arg(long)]
         url: Option<String>,
-        #[arg(long, default_value = "qwen38-q6")]
+        #[arg(long, default_value = "qwen4-q4")]
         model: String,
         #[arg(hide = true)]
         extra: Vec<String>,

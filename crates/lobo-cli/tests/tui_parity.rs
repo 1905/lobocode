@@ -14,7 +14,7 @@ fn golden(name: &str, text: String) {
         .unwrap()
         .replace(
             ", release 2026.09.23-1, q8 ctx 8192",
-            ", qwen38-q6 ctx 65536",
+            ", qwen4-q4 ctx 65536",
         )
         // Preserve the Go capture; Rust now exposes its initial unanswered
         // agent probe. Assert the added diagnostic text rather than removing it.
@@ -22,7 +22,7 @@ fn golden(name: &str, text: String) {
             " ✓ boot container  7s     \n",
             " ✓ boot container  7s     agent unreachable (other); ready unconfirmed\n",
         );
-    let expected = expected.replace("q8 · ctx", "qwen38-q6 · ctx");
+    let expected = expected.replace("q8 · ctx", "qwen4-q4 · ctx");
     assert_eq!(text, expected, "{name}");
     insta::assert_snapshot!(name, text);
 }
@@ -95,7 +95,7 @@ async fn up_goldens() {
     // capture. Fixed events keep it deterministic: the core event channel may
     // drop progress events when instant fake attempts outrun the consumer.
     let t0: DateTime<Utc> = "2026-09-25T10:00:00Z".parse().unwrap();
-    let pod = "runpod pod1, SECURE, host ≥10000 Mbps, $0.69/h, qwen38-q6 ctx 65536";
+    let pod = "runpod pod1, SECURE, host ≥10000 Mbps, $0.69/h, qwen4-q4 ctx 65536";
     let mut events = vec![
         UpEvent {
             phase: "create".into(),
@@ -219,7 +219,7 @@ fn snap() -> Snap {
         }),
         status: Some(Status {
             stage: Stage::Ready,
-            model: "qwen38-q6".into(),
+            model: "qwen4-q4".into(),
             ctx: 8192,
             idle_s: 312,
             kill_in_s: 1488,
@@ -257,7 +257,7 @@ fn status_goldens() {
     let mut dl = snap();
     dl.status = Some(Status {
         stage: Stage::Download,
-        model: "qwen38-q6".into(),
+        model: "qwen4-q4".into(),
         ctx: 8192,
         kill_in_s: 43000,
         kill_reason: "expired".into(),

@@ -61,7 +61,7 @@ fn executable_json_outputs_match_go() {
                 .detail
                 .replace(
                     ", release 2026.09.23-1, q8 ctx 8192",
-                    ", qwen38-q6 ctx 65536",
+                    ", qwen4-q4 ctx 65536",
                 )
                 .replace("COMMUNITY", "SECURE");
             if event.phase == "image" {
@@ -134,7 +134,7 @@ fn executable_plain_output_and_unknown_scenario() {
     let expected = fixture("plain_up_boot.txt")
         .replace(
             ", release 2026.09.23-1, q8 ctx 8192",
-            ", qwen38-q6 ctx 65536",
+            ", qwen4-q4 ctx 65536",
         )
         .replace("boot=15000", "boot=0")
         .replace("COMMUNITY", "SECURE")

@@ -1,5 +1,5 @@
 lobo dev
-Rent an RTX 5090 on RunPod or Vast.ai and serve Qwen3.8-27B behind an OpenAI-compatible API.
+Rent an RTX 5090 on RunPod or Vast.ai and serve Qwen4-35B-A3B behind an OpenAI-compatible API.
 Pods delete themselves when idle or expired.
 
 Run

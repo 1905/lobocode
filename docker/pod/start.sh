@@ -13,6 +13,9 @@ terminate() {
       [ -n "${CONTAINER_API_KEY:-}" ] && [[ "${CONTAINER_ID:-}" =~ ^[0-9]+$ ]] || return 1
       code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/") || return 1
       [ "$code" = 200 ] || [ "$code" = 404 ] ;;
+    lium)
+      # Lium enforces termination_hours server-side; no account key enters the pod.
+      return 0 ;;
     *) return 1 ;;
   esac
 }

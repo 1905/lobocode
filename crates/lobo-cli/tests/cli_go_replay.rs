@@ -66,7 +66,7 @@ fn replay_go_cli() {
         );
         case.stderr = case
             .stderr
-            .replace("want runpod, vast or local", "want runpod or vast");
+            .replace("want runpod, vast or local", "want runpod, vast or lium");
         if matches!(case.name.as_str(), "gen_key_new" | "gen_key_keep") {
             let mut expected: serde_json::Value =
                 serde_json::from_str(&case.files_after["opencode.lobo.json"]).unwrap();
@@ -95,7 +95,11 @@ fn replay_go_cli() {
                 let weights = root.join("weights");
                 fs::create_dir(&weights).unwrap();
                 let model = &lobo_proto::catalog::all()[0];
-                fs::File::create(weights.join(&model.file))
+                let target = weights.join(&model.file);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::File::create(&target)
                     .unwrap()
                     .set_len((model.size / 2) as u64)
                     .unwrap();

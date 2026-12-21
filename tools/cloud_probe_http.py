@@ -459,7 +459,7 @@ def self_test():
     alias = "qwen3.8-27b-abliterated-q6"
 
     class FakeRuntime:
-        pid, boot, model, start = 123, "fake-boot", "qwen38-q6", 123456
+        pid, boot, model, start = 123, "fake-boot", "qwen4-q4", 123456
         port = agent_port = 0
 
         def __init__(self, scenario):
@@ -534,7 +534,7 @@ def self_test():
                     else:
                         self.answer({"stage": "load" if scenario == "not_ready" else "ready",
                                      "boot_id": "other" if scenario == "stale_boot" else "fake-boot",
-                                     "model": "qwen38-q6"})
+                                     "model": "qwen4-q4"})
                     return
                 if self.headers.get("Authorization") != "Bearer " + secret or scenario == "auth":
                     self.answer({"error": secret}, 401)

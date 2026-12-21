@@ -67,7 +67,7 @@ func NextVersion(existingKeys []string, today time.Time) string {
 
 // Current pins for new releases. The image tag is the one verified on a 5090 in P1.
 const (
-	DefaultLlamaImage = "ghcr.io/ggml-org/llama.cpp:server-cuda-b11118"
+	DefaultLlamaImage = "ghcr.io/ggml-org/llama.cpp:server-cuda-b13537"
 	DefaultModel      = "q8"
 )
 

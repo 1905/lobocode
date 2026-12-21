@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure qwen38-q6 output speed with llama.cpp speculative decoding modes.
+"""Measure qwen4-q4 output speed with llama.cpp speculative decoding modes.
 
 sweep     Rent one RTX 5090 bench pod (or attach with --pod), stage verified
           weights, run each llama-server flag set over every workload, and
@@ -38,13 +38,15 @@ DRAFT_FILE = "Qwen3.8-27B-DFlash2-Q8_0.gguf"
 CTX = 65536
 
 CATALOG = {m["id"]: m for m in json.loads((ROOT / "crates/lobo-proto/catalog.json").read_text())}
-MODEL = CATALOG["qwen38-q6"]
+MODEL = CATALOG["qwen4-q4"]
 
 # Mirrors LlamaArgs::to_args() for Spec::Off (crates/lobo-agent/src/process.rs).
 BASE_ARGS = ["-m", f"/models/{MODEL['file']}", "--alias", MODEL["alias"], "--host", "127.0.0.1",
              "--port", "8080", "-ngl", "99", "-c", str(CTX), "--parallel", "1", "-fa", "on",
-             "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja", "--reasoning", "off",
-             "--metrics", "--no-webui"]
+             "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
+             "--metrics", "--no-webui"] + (
+             ["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"]
+             if MODEL.get("engram_offload") else [])
 
 
 def mtp(n):
@@ -70,7 +72,7 @@ CONFIGS = {
     "ngram": ngram(), "ngram-small": ngram(24, 16, 32),
     "dflash7": dflash(7), "dflash15": dflash(15),
     # LOBO_SPEC=mtp-ngram as shipped: MTP_DRAFT_MAX and llama.cpp's ngram-mod defaults (24/48/64).
-    "mtp-ngram": ["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "5"],
+    "mtp-ngram": ["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2"],
     "cms1024": ["--checkpoint-min-step", "1024"], "cms0": ["--checkpoint-min-step", "0"],
 }
 

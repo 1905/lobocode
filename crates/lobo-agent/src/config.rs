@@ -86,10 +86,10 @@ impl AgentConfig {
                     "config: LOBO_PROVIDER=vast needs CONTAINER_ID and CONTAINER_API_KEY (Vast injects them)",
                 ));
             }
-            "runpod" | "vast" => {}
+            "runpod" | "vast" | "lium" => {}
             _ => {
                 return Err(Error::msg(format!(
-                    "config: LOBO_PROVIDER: want runpod or vast, got {provider:?}"
+                    "config: LOBO_PROVIDER: want runpod, vast or lium, got {provider:?}"
                 )));
             }
         }
@@ -178,7 +178,7 @@ mod tests {
         [
             ("LOBO_API_KEY", "api"),
             ("CF_TUNNEL_TOKEN", "tunnel"),
-            ("LOBO_MODEL", "qwen38-q6"),
+            ("LOBO_MODEL", "qwen4-q4"),
             ("LOBO_MODEL_BASE_URL", "https://models.example"),
             ("LOBO_DL_CONNS", "32"),
             ("RUNPOD_POD_ID", "pod"),
@@ -297,6 +297,10 @@ mod tests {
         v.insert("CONTAINER_ID".into(), "1".into());
         v.insert("CONTAINER_API_KEY".into(), "vkey".into());
         v.remove("RUNPOD_API_KEY");
+        assert!(load(&v).is_ok());
+        v.insert("LOBO_PROVIDER".into(), "lium".into());
+        v.remove("CONTAINER_ID");
+        v.remove("CONTAINER_API_KEY");
         assert!(load(&v).is_ok());
         v.insert("LOBO_PROVIDER".into(), "nope".into());
         assert!(load(&v).is_err());

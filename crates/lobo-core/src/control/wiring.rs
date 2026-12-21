@@ -1,16 +1,24 @@
 use super::*;
-use crate::provider::{runpod, vast};
+use crate::provider::{lium, runpod, vast};
 use std::path::PathBuf;
 pub struct Wiring {
     pub config_path: PathBuf,
     pub exe: PathBuf,
+    /// Lives as long as the process, so every start in an app session shares it.
+    pub vast_unready: vast::UnreadyMachines,
+    pub lium_unready: lium::UnreadyExecutors,
 }
 impl Wiring {
     pub fn new(config_path: PathBuf, exe: PathBuf) -> Self {
-        Self { config_path, exe }
+        Self {
+            config_path,
+            exe,
+            vast_unready: Default::default(),
+            lium_unready: Default::default(),
+        }
     }
 }
-pub fn providers_from_config(cfg: &Laptop, _w: &Wiring) -> BTreeMap<String, Arc<dyn Provider>> {
+pub fn providers_from_config(cfg: &Laptop, w: &Wiring) -> BTreeMap<String, Arc<dyn Provider>> {
     let mut out: BTreeMap<String, Arc<dyn Provider>> = BTreeMap::new();
     if !cfg.runpod_api_key.is_empty() {
         out.insert(
@@ -22,21 +30,29 @@ pub fn providers_from_config(cfg: &Laptop, _w: &Wiring) -> BTreeMap<String, Arc<
         );
     }
     if !cfg.vast_api_key.is_empty() {
-        out.insert(
-            "vast".into(),
-            Arc::new(vast::VastProvider::new(
-                vast::Client::new(&cfg.vast_api_key),
-                cfg.vast_max_dph.parse().unwrap_or(0.0),
-                "",
-            )),
+        let mut vast = vast::VastProvider::new(
+            vast::Client::new(&cfg.vast_api_key),
+            cfg.vast_max_dph.parse().unwrap_or(0.0),
+            "",
         );
+        vast.unready = w.vast_unready.clone();
+        out.insert("vast".into(), Arc::new(vast));
+    }
+    if !cfg.lium_api_key.is_empty() {
+        let mut lium = lium::LiumProvider::new(
+            lium::Client::new(&cfg.lium_api_key),
+            cfg.lium_max_dph.parse().unwrap_or(0.0),
+            "",
+        );
+        lium.unready = w.lium_unready.clone();
+        out.insert("lium".into(), Arc::new(lium));
     }
     out
 }
 pub fn deps_from_config(cfg: Laptop, w: &Wiring) -> Result<Deps> {
     let key = cfg.lobo_api_key.clone();
     Ok(Deps {
-        images: Arc::new(crate::images::PublicImages::new(&cfg.image_repo())),
+        images: Arc::new(crate::images::PublicImages::new(&cfg.image())),
         connection: Some(Arc::new(crate::connection::Manager::new(
             w.config_path.clone(),
             w.exe.clone(),

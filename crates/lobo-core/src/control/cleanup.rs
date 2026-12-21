@@ -10,7 +10,7 @@ const RECONCILE_WAIT: Duration = Duration::from_secs(3);
 // Read-only reconciliation can continue after cancellation. It never starts a
 // second create. A missing record in one list does not prove the POST failed.
 pub(crate) async fn adopt(d: &Deps, pending: &PendingCreate) -> Result<Instance> {
-    if !matches!(pending.provider.as_str(), "runpod" | "vast") {
+    if !matches!(pending.provider.as_str(), "runpod" | "vast" | "lium") {
         return Err(pending.unresolved("provider is no longer supported"));
     }
     let p = d
@@ -137,7 +137,7 @@ async fn pending_scoped(d: &Deps, guard: &mut OperationGuard<'_>, owned: bool) -
     if !owned && pending.provider == "local" {
         return guard.clear();
     }
-    if !matches!(pending.provider.as_str(), "runpod" | "vast") {
+    if !matches!(pending.provider.as_str(), "runpod" | "vast" | "lium") {
         return Err(pending.unresolved("provider is no longer supported"));
     }
     if pending.instance_id.is_none() {
