@@ -38,7 +38,8 @@ mod docker_tests {
         for text in [
             "COPY --from=build /out/lobo-agent /lobo/lobo-agent",
             "COPY --from=build /out/release.json /lobo/release.json",
-            "FROM ${LLAMA_IMAGE} AS thin",
+            "FROM ${LLAMA_IMAGE} AS llama",
+            "AS thin",
             "--target x86_64-unknown-linux-musl",
         ] {
             assert!(docker.contains(text), "missing {text}");

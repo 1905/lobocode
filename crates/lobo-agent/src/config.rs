@@ -1,4 +1,7 @@
-use crate::{Error, Result, process::Spec};
+use crate::{
+    Error, Result,
+    process::{Reasoning, Spec},
+};
 use chrono::{DateTime, Utc};
 use std::time::Duration;
 
@@ -16,6 +19,7 @@ pub struct AgentConfig {
     pub boot_id: String,
     pub ctx: i64,
     pub spec: Spec,
+    pub reasoning: Reasoning,
     pub idle_min: i64,
     pub dl_conns: usize,
     pub min_mbps: i64,
@@ -126,6 +130,8 @@ impl AgentConfig {
             ctx: positive("LOBO_CTX", 8192)?,
             spec: Spec::parse(&value("LOBO_SPEC"))
                 .map_err(|e| Error::msg(format!("config: LOBO_SPEC: {e}")))?,
+            reasoning: Reasoning::parse(&value("LOBO_REASONING"))
+                .map_err(|e| Error::msg(format!("config: LOBO_REASONING: {e}")))?,
             idle_min: positive("LOBO_IDLE_MIN", 30)?,
             dl_conns,
             min_mbps: positive("LOBO_MIN_MBPS", 100)?,
@@ -209,6 +215,16 @@ mod tests {
         v.insert("LOBO_SPEC".into(), "bogus".into());
         let err = load(&v).err().unwrap().to_string();
         assert!(err.contains("config: LOBO_SPEC: want one of off, mtp, ngram, mtp-ngram"));
+    }
+    #[test]
+    fn reasoning_mode() {
+        let mut v = vars();
+        assert_eq!(load(&v).unwrap().reasoning, Reasoning::Default);
+        v.insert("LOBO_REASONING".into(), "off".into());
+        assert_eq!(load(&v).unwrap().reasoning, Reasoning::Off);
+        v.insert("LOBO_REASONING".into(), "bogus".into());
+        let err = load(&v).err().unwrap().to_string();
+        assert!(err.contains("config: LOBO_REASONING: want one of off, on, auto"));
     }
     #[test]
     fn min_mbps_default_100() {

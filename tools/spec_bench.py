@@ -62,12 +62,13 @@ SSH_KEY = default_ssh_key()
 CATALOG = {m["id"]: m for m in json.loads((ROOT / "crates/lobo-proto/catalog.json").read_text())}
 MODEL = CATALOG["qwen4-q4"]
 
-# Mirrors LlamaArgs::to_args() for Spec::Off (crates/lobo-agent/src/process.rs).
+# Mirrors LlamaArgs::to_args() for Spec::Off with >= 48 GiB RAM (crates/lobo-agent/src/process.rs).
 BASE_ARGS = ["-m", f"/models/{MODEL['file']}", "--alias", MODEL["alias"], "--host", "127.0.0.1",
              "--port", "8080", "-ngl", "99", "-c", str(CTX), "--parallel", "1", "-fa", "on",
-             "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja",
+             "-t", "4", "-tb", "16", "-b", "4096", "-ub", "1024",
+             "--cache-type-k", "f16", "--cache-type-v", "f16", "--jinja",
              "--metrics", "--no-webui"] + (
-             ["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"]
+             ["--load-mode", "none", "--lazy-mode", "off", "-ot", "per_layer_token_embd=CPU"]
              if MODEL.get("engram_offload") else [])
 
 # Single-value flags (and aliases) replaced in-place when extra args override BASE_ARGS.

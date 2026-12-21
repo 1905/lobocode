@@ -37,16 +37,17 @@ class Pure(unittest.TestCase):
     def test_merge_args_replaces_overridden_single_value_flags(self):
         merged = sb.merge_args(
             sb.BASE_ARGS,
-            ["--load-mode", "none", "--lazy-mode", "off", "-ctk", "f16", "-ctv", "f16", "-ub", "1024"],
+            ["--load-mode", "mmap", "--lazy-mode", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-ub", "512"],
         )
-        self.assertNotIn("mmap", merged)
+        self.assertNotIn("none", merged)
         self.assertNotIn("--cache-type-k", merged)
         self.assertNotIn("--cache-type-v", merged)
         self.assertEqual(merged.count("--load-mode"), 1)
         self.assertEqual(merged.count("--lazy-mode"), 1)
+        self.assertEqual(merged.count("-ub"), 1)
         self.assertIn("-ot", merged)
         self.assertIn("per_layer_token_embd=CPU", merged)
-        self.assertEqual(merged[-6:], ["-ctk", "f16", "-ctv", "f16", "-ub", "1024"])
+        self.assertEqual(merged[-6:], ["-ctk", "q8_0", "-ctv", "q8_0", "-ub", "512"])
 
     def test_parse_sse_lines_tracks_ttft_reasoning_and_tool_calls(self):
         times = iter([10.5, 11.2, 11.8, 12.1])
@@ -175,14 +176,21 @@ class Pure(unittest.TestCase):
     def test_base_args_mirror_agent(self):
         src = (sb.ROOT / "crates/lobo-agent/src/process.rs").read_text()
         start = src.index("pub fn to_args")
-        end = src.index("args.extend(self.spec.args());", start)
+        end = src.index("args.extend(self.reasoning.args());", start)
         body = src[start:end]
         rust = re.findall(r'^\s*"([^"]+)",$', body, re.M)
-        # The Rust list binds model, alias, host, port and ctx from fields; the bench fills them in.
+        # The Rust list binds model, alias, host, port, ctx, and engram load/lazy modes from fields;
+        # the bench fills them in with the >= 48 GiB RAM-resident defaults.
+        bound = ("-m", "--alias", "--host", "--port", "-c", "--load-mode", "--lazy-mode")
         fixed = [a for i, a in enumerate(sb.BASE_ARGS)
-                 if i == 0 or sb.BASE_ARGS[i - 1] not in ("-m", "--alias", "--host", "--port", "-c")]
+                 if i == 0 or sb.BASE_ARGS[i - 1] not in bound]
         self.assertEqual(rust, fixed)
         self.assertIn(sb.MODEL["file"], sb.BASE_ARGS[1])
+        self.assertIn('("none", "off")', body)
+        self.assertIn('("mmap", "on")', body)
+        self.assertIn("--load-mode", sb.BASE_ARGS)
+        self.assertEqual(sb.BASE_ARGS[sb.BASE_ARGS.index("--load-mode") + 1], "none")
+        self.assertEqual(sb.BASE_ARGS[sb.BASE_ARGS.index("--lazy-mode") + 1], "off")
 
     def test_shipped_mode_mirrors_agent(self):
         src = (sb.ROOT / "crates/lobo-agent/src/process.rs").read_text()

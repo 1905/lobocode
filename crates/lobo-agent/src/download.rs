@@ -252,7 +252,12 @@ pub async fn download(
     Ok(())
 }
 
-/// Stream count: starts at `min(4, max)`, adds 4 while each window beats the last
+/// Initial concurrent streams before adaptive ramping. Starting at 16 avoids
+/// a 15–35 s slow-start ramp penalty on high-bandwidth GPU pods while keeping
+/// slow-stream detection and upward ramping up to `max` intact.
+const INITIAL_STREAMS: usize = 16;
+
+/// Stream count: starts at `min(16, max)`, adds 4 while each window beats the last
 /// growth window by at least 10 %, then holds for good.
 pub(crate) struct Ramp {
     max: usize,
@@ -264,7 +269,7 @@ impl Ramp {
     pub(crate) fn new(max: usize) -> Self {
         Self {
             max,
-            permits: max.min(4),
+            permits: max.min(INITIAL_STREAMS),
             baseline: None,
             holding: false,
         }
@@ -1104,24 +1109,26 @@ mod tests {
         assert_eq!(tuning().slow_after, Duration::from_secs(10));
     }
     #[test]
-    fn ramp_starts_at_four_and_respects_small_caps() {
+    fn ramp_starts_at_sixteen_and_respects_small_caps() {
         assert_eq!(Ramp::new(2).permits(), 2);
-        assert_eq!(Ramp::new(32).permits(), 4);
+        assert_eq!(Ramp::new(8).permits(), 8);
+        assert_eq!(Ramp::new(16).permits(), 16);
+        assert_eq!(Ramp::new(32).permits(), 16);
     }
     #[test]
     fn ramp_grows_on_ten_percent_gain_then_holds() {
         let mut r = Ramp::new(32);
-        assert_eq!(r.on_window(100.0), 8); // first window is the baseline, then grow
-        assert_eq!(r.on_window(115.0), 12); // +15 %
-        assert_eq!(r.on_window(120.0), 12); // +4.3 %: hold
-        assert_eq!(r.on_window(500.0), 12); // holding is final
+        assert_eq!(r.on_window(100.0), 20); // first window is the baseline, then grow
+        assert_eq!(r.on_window(115.0), 24); // +15 %
+        assert_eq!(r.on_window(120.0), 24); // +4.3 %: hold
+        assert_eq!(r.on_window(500.0), 24); // holding is final
     }
     #[test]
     fn ramp_never_exceeds_cap() {
-        let mut r = Ramp::new(10);
-        assert_eq!(r.on_window(10.0), 8);
-        assert_eq!(r.on_window(20.0), 10);
-        assert_eq!(r.on_window(40.0), 10);
+        let mut r = Ramp::new(22);
+        assert_eq!(r.on_window(10.0), 20);
+        assert_eq!(r.on_window(20.0), 22);
+        assert_eq!(r.on_window(40.0), 22);
     }
     #[test]
     fn too_slow_rules() {
@@ -1232,11 +1239,11 @@ mod tests {
     }
     #[tokio::test]
     async fn parallel_ramps_streams_up_to_cap() {
-        let (server, data) = chunked_server(32, paced()).await;
-        let (result, got) = fetch_chunked(&server, &data, 8, CancellationToken::new()).await;
+        let (server, data) = chunked_server(64, paced()).await;
+        let (result, got) = fetch_chunked(&server, &data, 20, CancellationToken::new()).await;
         result.unwrap();
         assert_eq!(got, *data);
-        assert_eq!(server.max_inflight(), 8); // starts at 4; the first window adds 4
+        assert_eq!(server.max_inflight(), 20); // starts at 16; the first window adds 4
     }
     #[tokio::test]
     async fn restart_bytes_still_count_toward_the_ramp() {

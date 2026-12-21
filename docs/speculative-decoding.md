@@ -1,21 +1,107 @@
-# Speculative decoding for qwen38-q6
+# Speculative decoding and runtime tuning (`qwen4-q4`)
 
-Since image release 0.2.5, the pod agent starts `llama-server` with speculative decoding. The model's built-in MTP head proposes up to 5 tokens. n-gram lookup proposes text that is already in the context. The 27B model checks every proposed token in one pass and keeps a token only when it samples the same token itself. Weights, quantization and the sampled distribution do not change.
+The pod agent starts `llama-server` (`ghcr.io/ggml-org/llama.cpp:server-cuda-b13537`) on `qwen4-q4` (`huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF`, Unsloth `UD-Q4_K_XL`: 24.72 GB MoE+MTP shard in VRAM + 11.52 GB Engram shard offloaded to CPU) with speculative decoding and RTX 5090 runtime tuning verified empirically on 2026-12-21.
 
-The flags come from `Spec::args()` in `crates/lobo-agent/src/process.rs`:
+The model's built-in MTP head proposes up to 2 tokens (`MTP_DRAFT_MAX = 2`), paired with context n-gram lookup (`24/48/64`). `llama-server` keeps a draft token only when the target samples the same token itself. Weights and quantization do not change.
+
+The flags come from `LlamaArgs::to_args()` and `Spec::args()` in `crates/lobo-agent/src/process.rs`:
+
+```
+-t 4 -tb 16 -b 4096 -ub 1024
+--cache-type-k f16 --cache-type-v f16
+-ot per_layer_token_embd=CPU
+# RAM-resident Engram when effective host/cgroup RAM >= 48 GiB:
+--load-mode none --lazy-mode off
+# Safe fallback when effective host/cgroup RAM < 48 GiB:
+--load-mode mmap --lazy-mode on
+--spec-type draft-mtp,ngram-mod --spec-draft-n-max 2
+--spec-ngram-mod-n-match 24 --spec-ngram-mod-n-min 48 --spec-ngram-mod-n-max 64
+```
+
+Why each lever was kept (and what was dropped):
+- **`--load-mode none --lazy-mode off` (guarded by `effective_ram >= 48 GiB`)**: preloads the 11.52 GB Engram shard into host RAM, eliminating cold Engram page faults during prefill and decode while safely falling back to `mmap + lazy on` on `< 48 GiB` containers to prevent cgroup OOM kills.
+- **`-t 4 -tb 16`**: stops `llama-server` from auto-spawning 128+ CPU threads on dual-socket cloud hosts during CPU Engram `GET_ROWS` gather (cutting 24.7k-token W4 prefill time dramatically).
+- **`-b 4096 -ub 1024`**: doubles prefill micro-batch size over the default 512 without the decode regression seen at `-ub 2048`.
+- **`--cache-type-k f16 --cache-type-v f16`**: replaces `q8_0` KV cache (`+818 MiB` VRAM, still leaving `6.21 GiB` free on a 32 GiB RTX 5090 at ctx 65,536). Removing `q8_0` KV quantization noise lifts both decode throughput and MTP/n-gram acceptance.
+- **`draft-mtp,ngram-mod` with `MTP_DRAFT_MAX = 2` and default `24/48/64`**: kept after testing `mtp1`, `mtp3`, `--spec-draft-p-min 0.5`, tighter n-gram `16/24/48`, and DFlash2 (`hc_mean` and `attn_input`-patched `attn_mix`), all of which regressed prose or cold single-turn speed relative to `mtp2-ng`.
+
+Peak VRAM on an RTX 5090 (`32,607 MiB`) at ctx 65,536 is `26,248 MiB` (`6,359 MiB` free), safely inside the agent's `27,669 MiB` free-VRAM boot check (`min_free_mib(vram_bytes) + MTP_VRAM_MIB`).
+
+## Switches
+
+- `LOBO_SPEC`: `mtp-ngram` (default), `mtp`, `ngram`, `off`. Any other value stops the agent with a config error.
+- `LOBO_REASONING`: empty (default — preserves Qwen4 thinking ON per `77cc10e`), `off`, `on`, `auto`.
+
+## Results, 2026-12-21 (`qwen4-q4` on RTX 5090, same SECURE pod)
+
+Measured apples-to-apples on the same RTX 5090 SECURE pod (`s98jjfd8x0m5u1`, driver `595.112.13`, 62 GB cgroup RAM, `llama.cpp b13537`, `--evict-cache` before each config, 2 reps after warmup, `--reasoning off` for clean decode comparison). Before: `c87dd40` shipped flags (`mmap+lazy`, `q8_0` KV, default `-t/-b/-ub`, `mtp2-ng`). After: combined winning stack (`>= 48 GiB` RAM-resident and `< 48 GiB` `mmap` fallback).
+
+| Workload | Before (`c87dd40`) | After (`>=48 GiB` RAM) | Gain (RAM) | After (`<48 GiB` mmap) | Gain (mmap) |
+|---|---:|---:|---:|---:|---:|
+| W1 free prose, greedy (med / rep1) | 206.1 / 198.0 | **242.3 / 229.1** | **+17.6% / +15.7%** | 227.0 / 215.9 | +10.1% / +9.0% |
+| W1 free prose, sampled | 216.2 | **234.3** | **+8.4%** | 223.6 | +3.4% |
+| W2 Go code, greedy (med / rep1) | 296.8 / 294.4 | **386.2 / 309.4** | **+30.1% / +5.1%** | 355.4 / 293.1 | +19.7% / -0.4% |
+| W2 Go code, sampled | 262.3 | **299.0** | **+14.0%** | 287.3 | +9.5% |
+| W3 Rust edit (2.5k-token file) | 805.8 / 805.2 | **895.9 / 853.4** | **+11.2% / +6.0%** | 844.6 / 804.3 | +4.8% / -0.1% |
+| W4 24.7k-token doc quote | 242.7 / 233.6 | **383.6 / 332.6** | **+58.0% / +42.4%** | 369.1 / 319.9 | +52.1% / +36.9% |
+| W5 24k cached-prefix quote | 274.0 | **305.2** | **+11.4%** | 297.4 | +8.5% |
+| W6 tool call (`tool_ok`) | 271.6 (`ok`) | **290.1 (`ok`)** | **+6.8%** | 281.8 (`ok`) | +3.8% |
+| W4 cold server prefill (`prompt_ms`) | 3,634 tok/s (`6,805 ms`) | **10,825 tok/s (`2,285 ms`)** | **2.98× (-4.52 s)** | 5,287 tok/s (`4,678 ms`) | 1.45× (-2.13 s) |
+| W4 cold client TTFT | 11.07 s | **5.26 s** | **-52.5%** | 9.96 s | -10.0% |
+| W5 cached server prefill | 228 ms (`24,228` cached) | 239 ms (`23,716` cached) | +11 ms | 301 ms (`23,716` cached) | +73 ms |
+| W5 cached client TTFT (med) | 4.40 s | 4.99 s | +0.59 s | 7.02 s | +2.62 s |
+| Peak VRAM / RSS / Cold `load_s` | 25,430 / 5,644 MiB / 13.2 s | 26,248 / 15,939 MiB / 21.5 s | +818 MiB VRAM | 26,248 / 6,097 MiB / 13.4 s | +818 MiB VRAM |
+
+Note on W5 cached prefix: `-ub 1024` aligns KV checkpoints on 1,024-token micro-batch boundaries rather than 512-token boundaries, so W5 kept `23,716` cached tokens (`1,017` uncached suffix tokens processed at `4,284 tok/s`) versus `24,228` cached tokens before (`505` uncached suffix tokens at `2,246 tok/s`), keeping server prefill nearly identical (`228 ms` vs `239 ms`).
+
+### Thinking ON (`W1, W2, W6`, rep 1, default `LOBO_REASONING=""`)
+
+| Workload | Before (`c87dd40`) | After (`>=48 GiB` RAM) | Gain |
+|---|---:|---:|---:|
+| W1 free prose | 194.6 tok/s (`ttft 0.92 s`) | **208.7 tok/s (`ttft 0.86 s`)** | **+7.3%** |
+| W2 Go code | 270.7 tok/s (`ttft 1.29 s`) | **300.9 tok/s (`ttft 0.64 s`)** | **+11.2%** (`-50.4%` TTFT) |
+| W6 tool call (`tool_ok`) | 284.0 tok/s (`first_answer 1.10 s`, `ok`) | **284.3 tok/s (`first_answer 1.02 s`, `ok`)** | +0.1% (`-7.3%` first answer) |
+
+### Leave-one-out ablations (same pod, `--reasoning off`)
+
+| Config | W1 | W2 | W3 | W4 | W5 | W6 | W4 cold prefill | VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `after-combined-ram` (all kept) | **242.3** | 386.2 | 895.9 | **383.6** | 305.2 | 290.1 | **10,825 tok/s (`2,285 ms`)** | 26,248 MiB |
+| `ablate-no-f16kv` (`q8_0` KV) | 214.4 | 307.6 | 840.2 | 349.7 | 267.8 | 282.3 | 10,846 tok/s (`2,280 ms`) | 25,640 MiB |
+| `ablate-no-ub1024` (default `-b/-ub`) | 244.8 | 390.3 | 895.9 | 295.9 | 328.9 | 290.8 | 8,428 tok/s (`2,934 ms`) | 26,042 MiB |
+| `ablate-no-threads` (default `-t/-tb`) | 243.6 | 386.3 | 896.1 | 377.8 | 308.0 | 290.0 | 7,907 tok/s (`3,128 ms`) | 26,248 MiB |
+
+Dropping `f16` KV lost 6–20% across W1–W5, dropping `-b 4096 -ub 1024` cut W4 cold prefill by 22% (`10,825 → 8,428 tok/s`) and W4 decode by 23%, and dropping `-t 4 -tb 16` cut W4 cold prefill by 27% (`10,825 → 7,907 tok/s`) and W3 cold prefill by 43% (`6,950 → 3,976 tok/s`).
+
+### Cold-start staging & slim image (2026-12-21, RTX 5090 pod `8zvzs7rthls2rn` + `feesh9`)
+
+Measured on a second SECURE RTX 5090 pod (`8zvzs7rthls2rn`, 62 GB cgroup RAM) comparing the compiled `c87dd40` `lobo-agent` binary against the new `lobo-agent` binary downloading both `qwen4-q4` shards (`36.24 GB`) from scratch into a clean `/models` directory:
+
+| Metric | Before (`c87dd40`) | After (Track 1) | Improvement |
+|---|---:|---:|---:|
+| Dead-CDN fallback (`models.stealthcopilot.io`) | n/a (no `chunk_sha`) | `0.065 s` per shard → HF | Instant switch |
+| Download stage (`download_s` / aggregate) | `123.57 s` (`293.3 MB/s`, sequential) | **`67.90 s` (`533.7 MB/s`, 2 shards parallel)** | **-45.1% (+82.0% MB/s)** |
+| Post-download verify (`verify_s`) | `77.24 s` (full re-read SHA-256) | **`0.00 s` (inline 136× 256 MiB `chunk_sha`)** | **-77.24 s (-100%)** |
+| Wall-clock start → `load` stage | `205.47 s` | **`74.60 s`** | **-130.87 s (-63.7%, 2.75×)** |
+| Full start → `/health` `200` `ready` | — | **`85.29 s`** (`load_s = 12.01 s`, `engram_ram_resident=true`) | End-to-end verified |
+| Thin container size (raw / gzipped) | `4.50 GB` / `2.68 GB` | **`1.66 GB` / `1.18 GB`** | **-63.1% raw / -56.1% gz** |
+
+Total cost of the 2026-12-21 RTX 5090 measurements: `$0.75` (Pod #1 `s98jjfd8x0m5u1` `$0.35`, Pod #2 `8zvzs7rthls2rn` `$0.41`, both terminated and verified HTTP 404).
+
+---
+
+## Historical: Speculative decoding for `qwen38-q6` (2026-10-31)
+
+Since image release 0.2.5 (prior `qwen38-q6` model), the pod agent started `llama-server` with speculative decoding (`--spec-draft-n-max 5`). The 27B model checked every proposed token in one pass and kept a token only when it sampled the same token itself.
 
 ```
 --spec-type draft-mtp,ngram-mod --spec-draft-n-max 5
 --spec-ngram-mod-n-match 24 --spec-ngram-mod-n-min 48 --spec-ngram-mod-n-max 64
 ```
 
-The MTP head is part of the Q6_K GGUF, so no extra file downloads. VRAM use rises by about 1.5 GB (23.4 GB to 24.9 GB on the RTX 5090 at ctx 65,536). The agent's free-VRAM check before model load therefore requires 1,536 MiB more in `mtp` and `mtp-ngram` modes: 25,487 MiB instead of 23,951 MiB. A host without that room fails with `only N MiB VRAM free` before the load, not with a CUDA allocation error during it. This check ships with the next image build; image 0.2.5 still checks for 23,951 MiB. The app rents only RTX 5090 cards (32 GB), so a host fails the new check only when other processes use about 7 GB of its VRAM.
+The MTP head was part of the Q6_K GGUF, so no extra file downloaded. VRAM use rose by about 1.5 GB (23.4 GB to 24.9 GB on the RTX 5090 at ctx 65,536).
 
-## Switch
-
-The agent reads `LOBO_SPEC` from its environment. Values: `mtp-ngram` (default), `mtp`, `ngram`, `off`. Any other value stops the agent with a config error. Users cannot set this key; it is an operator switch for the pod image.
-
-## Results, 2026-10-31
+### Results, 2026-10-31
 
 Measured through the real `lobo up` path on RTX 5090 SECURE pods at ctx 65,536. Before: image 0.2.4 (`2409895`, no speculation). After: image 0.2.5 (`548ac7a`). Output tok/s, median of 2 reps after one warm-up.
 

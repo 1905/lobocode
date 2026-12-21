@@ -37,6 +37,91 @@ pub const NGRAM_MAX: u32 = 64;
 // The MTP context needs VRAM on top of off: 23,368 -> 24,838 MiB with 5 drafts at
 // ctx 65,536 in the same sweep. n-gram lookup used none.
 pub const MTP_VRAM_MIB: i64 = 1536;
+// Minimum effective host/cgroup RAM required to preload the 11.52 GB Engram
+// shard into RAM (`--load-mode none --lazy-mode off`). Pods below this floor
+// safely fall back to `--load-mode mmap --lazy-mode on` to avoid cgroup OOMs.
+pub const ENGRAM_RAM_MIN_BYTES: u64 = 48 * 1024 * 1024 * 1024;
+// Cgroup v1 reports ~i64::MAX when no memory limit is set; ignore >= 1 PiB.
+const CGROUP_UNLIMITED_FLOOR: u64 = 1 << 50;
+
+pub fn parse_cgroup_memory_limit(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("max") {
+        return None;
+    }
+    let bytes = trimmed.parse::<u64>().ok()?;
+    (bytes > 0 && bytes < CGROUP_UNLIMITED_FLOOR).then_some(bytes)
+}
+
+pub fn parse_meminfo_total_bytes(text: &str) -> Option<u64> {
+    let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
+    let kib = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    kib.checked_mul(1024)
+}
+
+pub fn effective_ram_bytes_from(
+    cgroup_v2: Option<&str>,
+    cgroup_v1: Option<&str>,
+    meminfo: Option<&str>,
+) -> Option<u64> {
+    [
+        cgroup_v2.and_then(parse_cgroup_memory_limit),
+        cgroup_v1.and_then(parse_cgroup_memory_limit),
+        meminfo.and_then(parse_meminfo_total_bytes),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
+
+pub fn effective_ram_bytes() -> Option<u64> {
+    let v2 = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok();
+    let v1 = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.limit_in_bytes").ok();
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok();
+    effective_ram_bytes_from(v2.as_deref(), v1.as_deref(), meminfo.as_deref())
+}
+
+pub fn engram_ram_resident_for(ram_bytes: Option<u64>) -> bool {
+    ram_bytes.is_some_and(|b| b >= ENGRAM_RAM_MIN_BYTES)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reasoning {
+    /// Leave llama-server at the model's default thinking policy (on for Qwen4).
+    #[default]
+    Default,
+    Off,
+    On,
+    Auto,
+}
+impl Reasoning {
+    pub const VALID: &'static str = "off, on, auto";
+    pub fn parse(s: &str) -> std::result::Result<Self, String> {
+        match s {
+            "" => Ok(Self::Default),
+            "off" => Ok(Self::Off),
+            "on" => Ok(Self::On),
+            "auto" => Ok(Self::Auto),
+            _ => Err(format!("want one of {}, got {s:?}", Self::VALID)),
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Auto => "auto",
+        }
+    }
+    pub fn args(self) -> Vec<String> {
+        match self {
+            Self::Default => Vec::new(),
+            Self::Off | Self::On | Self::Auto => {
+                vec!["--reasoning".to_owned(), self.as_str().to_owned()]
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Spec {
@@ -104,6 +189,8 @@ pub struct LlamaArgs {
     pub ctx: i64,
     pub spec: Spec,
     pub engram_offload: bool,
+    pub engram_ram_resident: bool,
+    pub reasoning: Reasoning,
 }
 impl LlamaArgs {
     pub fn to_args(&self) -> Vec<String> {
@@ -126,10 +213,18 @@ impl LlamaArgs {
             "1",
             "-fa",
             "on",
+            "-t",
+            "4",
+            "-tb",
+            "16",
+            "-b",
+            "4096",
+            "-ub",
+            "1024",
             "--cache-type-k",
-            "q8_0",
+            "f16",
             "--cache-type-v",
-            "q8_0",
+            "f16",
             "--jinja",
             "--metrics",
             "--no-webui",
@@ -138,12 +233,17 @@ impl LlamaArgs {
         .map(String::from)
         .collect();
         if self.engram_offload {
+            let (load_mode, lazy_mode) = if self.engram_ram_resident {
+                ("none", "off")
+            } else {
+                ("mmap", "on")
+            };
             args.extend(
                 [
                     "--load-mode",
-                    "mmap",
+                    load_mode,
                     "--lazy-mode",
-                    "on",
+                    lazy_mode,
                     "-ot",
                     "per_layer_token_embd=CPU",
                 ]
@@ -151,6 +251,7 @@ impl LlamaArgs {
                 .map(String::from),
             );
         }
+        args.extend(self.reasoning.args());
         args.extend(self.spec.args());
         args
     }
@@ -290,6 +391,8 @@ mod tests {
                 ctx: 65536,
                 spec: Spec::Off,
                 engram_offload: false,
+                engram_ram_resident: false,
+                reasoning: Reasoning::Default,
             }
             .to_args(),
             [
@@ -309,26 +412,36 @@ mod tests {
                 "1",
                 "-fa",
                 "on",
+                "-t",
+                "4",
+                "-tb",
+                "16",
+                "-b",
+                "4096",
+                "-ub",
+                "1024",
                 "--cache-type-k",
-                "q8_0",
+                "f16",
                 "--cache-type-v",
-                "q8_0",
+                "f16",
                 "--jinja",
                 "--metrics",
                 "--no-webui"
             ]
         );
-        let with_engram = LlamaArgs {
-            model_path: path,
+        let with_engram_mmap = LlamaArgs {
+            model_path: path.clone(),
             alias: m.alias.clone(),
             host: "127.0.0.1".into(),
             port: 8080,
             ctx: 65536,
             spec: Spec::Off,
             engram_offload: true,
+            engram_ram_resident: false,
+            reasoning: Reasoning::Default,
         }
         .to_args();
-        assert!(with_engram.ends_with(&[
+        assert!(with_engram_mmap.ends_with(&[
             "--load-mode".into(),
             "mmap".into(),
             "--lazy-mode".into(),
@@ -336,6 +449,86 @@ mod tests {
             "-ot".into(),
             "per_layer_token_embd=CPU".into(),
         ]));
+        let with_engram_ram = LlamaArgs {
+            model_path: path,
+            alias: m.alias.clone(),
+            host: "127.0.0.1".into(),
+            port: 8080,
+            ctx: 65536,
+            spec: Spec::Off,
+            engram_offload: true,
+            engram_ram_resident: true,
+            reasoning: Reasoning::Off,
+        }
+        .to_args();
+        assert!(with_engram_ram.ends_with(&[
+            "--load-mode".into(),
+            "none".into(),
+            "--lazy-mode".into(),
+            "off".into(),
+            "-ot".into(),
+            "per_layer_token_embd=CPU".into(),
+            "--reasoning".into(),
+            "off".into(),
+        ]));
+    }
+    #[test]
+    fn host_ram_guard_selects_engram_residency_safely() {
+        let gib = |n: u64| n * 1024 * 1024 * 1024;
+        // 62 GB cgroup v2 limit on a 503 GiB host -> uses minimum (62 GB >= 48 GiB -> RAM resident).
+        let ram = effective_ram_bytes_from(
+            Some("61999996928\n"),
+            None,
+            Some("MemTotal:       528103796 kB\nMemFree: 100 kB\n"),
+        );
+        assert_eq!(ram, Some(61_999_996_928));
+        assert!(engram_ram_resident_for(ram));
+        // Tight 32 GiB cgroup v2 container on 503 GiB host -> falls back to mmap+lazy.
+        let tight = effective_ram_bytes_from(
+            Some(&format!("{}\n", gib(32))),
+            None,
+            Some("MemTotal:       528103796 kB\n"),
+        );
+        assert_eq!(tight, Some(gib(32)));
+        assert!(!engram_ram_resident_for(tight));
+        // Uncapped cgroup v2 ("max") and v1 sentinel (~8 EiB) -> uses /proc/meminfo.
+        let uncapped = effective_ram_bytes_from(
+            Some("max\n"),
+            Some("9223372036854771712\n"),
+            Some("MemTotal:       67108864 kB\n"),
+        );
+        assert_eq!(uncapped, Some(gib(64)));
+        assert!(engram_ram_resident_for(uncapped));
+        // Cgroup v1 real 40 GiB cap beats 64 GiB MemTotal -> falls back to mmap+lazy.
+        let v1_cap = effective_ram_bytes_from(
+            None,
+            Some(&format!("{}\n", gib(40))),
+            Some("MemTotal:       67108864 kB\n"),
+        );
+        assert_eq!(v1_cap, Some(gib(40)));
+        assert!(!engram_ram_resident_for(v1_cap));
+        // Exact boundary (48 GiB) and unknown (None).
+        assert!(engram_ram_resident_for(Some(ENGRAM_RAM_MIN_BYTES)));
+        assert!(!engram_ram_resident_for(Some(ENGRAM_RAM_MIN_BYTES - 1)));
+        assert!(!engram_ram_resident_for(None));
+    }
+    #[test]
+    fn reasoning_parse_and_args() {
+        assert_eq!(Reasoning::parse(""), Ok(Reasoning::Default));
+        assert!(Reasoning::Default.args().is_empty());
+        for (raw, mode) in [
+            ("off", Reasoning::Off),
+            ("on", Reasoning::On),
+            ("auto", Reasoning::Auto),
+        ] {
+            assert_eq!(Reasoning::parse(raw), Ok(mode));
+            assert_eq!(mode.args(), ["--reasoning", raw]);
+        }
+        assert!(
+            Reasoning::parse("bogus")
+                .unwrap_err()
+                .contains(Reasoning::VALID)
+        );
     }
     #[test]
     fn spec_args() {
@@ -383,6 +576,8 @@ mod tests {
             ctx: 65536,
             spec,
             engram_offload: false,
+            engram_ram_resident: false,
+            reasoning: Reasoning::Default,
         };
         let mut want = args(Spec::Off).to_args();
         want.extend(Spec::MtpNgram.args());

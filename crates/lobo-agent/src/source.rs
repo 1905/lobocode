@@ -38,6 +38,14 @@ impl HttpSource {
         }
     }
     pub(crate) async fn request(&self, offset: i64, len: i64) -> Result<(reqwest::Response, i64)> {
+        self.request_with_connect_policy(offset, len, false).await
+    }
+    pub(crate) async fn request_with_connect_policy(
+        &self,
+        offset: i64,
+        len: i64,
+        connect_is_permanent: bool,
+    ) -> Result<(reqwest::Response, i64)> {
         let mut req = self.http.get(&self.url);
         let ranged = offset > 0 || len >= 0;
         if ranged {
@@ -55,7 +63,15 @@ impl HttpSource {
         let response = tokio::time::timeout(tuning().stall, req.send())
             .await
             .map_err(|_| Error::msg(format!("no response headers after {:?}", tuning().stall)))?
-            .map_err(|e| Error::msg(e.without_url().to_string()))?;
+            .map_err(|e| {
+                let is_connect = e.is_connect();
+                let msg = e.without_url().to_string();
+                if connect_is_permanent && is_connect {
+                    Error::Permanent(msg)
+                } else {
+                    Error::msg(msg)
+                }
+            })?;
         let status = response.status().as_u16();
         let total = match (ranged, status) {
             (false, 200) => response
@@ -170,7 +186,15 @@ impl Source for ChunkSource {
             url: format!("{}/{n:03}", self.prefix),
             http: self.http.clone(),
         };
-        let (response, _) = object.request(offset - n * chunk, len).await?;
+        // If this CDN has never answered a single request, treat DNS/connect failure as
+        // permanent so download_any falls back to Hugging Face immediately instead of
+        // burning MAX_RESUMES backoff on a retired or unreachable CDN hostname.
+        let virgin = self.hit.load(Ordering::Relaxed) == 0
+            && self.miss.load(Ordering::Relaxed) == 0
+            && self.other.load(Ordering::Relaxed) == 0;
+        let (response, _) = object
+            .request_with_connect_policy(offset - n * chunk, len, virgin)
+            .await?;
         let status = response
             .headers()
             .get("cf-cache-status")
@@ -516,6 +540,17 @@ mod tests {
         })
         .await;
         assert_eq!(source.summary(), "cache HIT=1 MISS=1 other=1");
+    }
+    #[tokio::test]
+    async fn chunk_source_initial_connect_error_is_permanent() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let source = ChunkSource::new(format!("http://{addr}/models/abc"), CHUNK as i64);
+        let Err(e) = tuned(source.open(0, CHUNK as i64)).await else {
+            panic!("expected connect error")
+        };
+        assert!(e.is_permanent(), "expected permanent error, got {e}");
     }
 }
 

@@ -183,6 +183,7 @@ fn catalog_cloud_entry_qwen4() {
         m.sha256,
         "b0c91ab0199b50748a499ec539b38b30be6cdf03e14939d217406c8ce2d30c3c"
     );
+    assert_eq!(m.chunk_sha.len(), 93);
     assert_eq!(m.extra_files.len(), 1);
     assert_eq!(
         m.extra_files[0].file,
@@ -193,6 +194,7 @@ fn catalog_cloud_entry_qwen4() {
         m.extra_files[0].sha256,
         "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
     );
+    assert_eq!(m.extra_files[0].chunk_sha.len(), 43);
     assert!(m.engram_offload);
     assert_eq!(m.vram_bytes(), 24719106144);
     assert_eq!(m.total_size(), 24719106144 + 11520258240);

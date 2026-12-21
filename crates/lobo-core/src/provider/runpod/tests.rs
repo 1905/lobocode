@@ -71,17 +71,117 @@ fn runpod_time_round_trip() {
 }
 
 #[test]
+fn client_defaults_to_runpod_v2_api() {
+    assert_eq!(Client::new("k").base_url, "https://api.runpod.io/v2");
+}
+
+#[test]
+fn pod_v2_response_decodes_status_cost_times_and_ports() {
+    let v2 = json!({
+        "id": "pod-v2-1",
+        "name": "lobo",
+        "status": "RUNNING",
+        "image": "ghcr.io/1905/lobocode:latest-qwen4-q4",
+        "cost": 1.39,
+        "createdAt": "2026-12-21T07:51:14.075Z",
+        "startedAt": "2026-12-21T07:51:16.068Z",
+        "gpu": {"id": "NVIDIA GeForce RTX 5090", "count": 1, "memory": 62, "vcpuCount": 32},
+        "ports": ["22/tcp", "2222/tcp"],
+        "ssh": {
+            "direct": {
+                "host": "45.143.122.40",
+                "port": 12204,
+                "username": "root",
+                "command": "ssh root@45.143.122.40 -p 12204"
+            },
+            "proxy": null
+        },
+        "runtime": {
+            "uptime": 12,
+            "ports": [
+                {"ip": "45.143.122.40", "private": 22, "public": 12204, "type": "tcp"},
+                {"ip": "45.143.122.40", "private": 2222, "public": 30122, "type": "tcp"}
+            ]
+        }
+    });
+    let p: Pod = serde_json::from_value(v2).unwrap();
+    assert_eq!(p.id, "pod-v2-1");
+    assert_eq!(p.desired_status, "RUNNING");
+    assert_eq!(p.cost_per_hr, 1.39);
+    assert_eq!(p.image_name, "ghcr.io/1905/lobocode:latest-qwen4-q4");
+    assert_eq!(p.gpu.as_ref().unwrap().count, 1);
+    assert_eq!(p.ssh.as_ref().unwrap().direct.as_ref().unwrap().port, 12204);
+    let inst = to_instance(p);
+    assert_eq!(inst.status, "RUNNING");
+    assert_eq!(inst.cost_per_hr, 1.39);
+    // Must pick 2222/tcp mapping, not 22/tcp ssh.direct.
+    assert_eq!(
+        (inst.ssh_host.as_str(), inst.ssh_port),
+        ("45.143.122.40", 30122)
+    );
+    assert_eq!(
+        serde_json::to_value(inst.started_at).unwrap(),
+        json!("2026-12-21T07:51:16.068Z")
+    );
+}
+
+#[test]
+fn pod_v2_waiting_for_2222_does_not_misuse_port_22_direct_ssh() {
+    let waiting: Pod = serde_json::from_value(json!({
+        "id": "pod-wait",
+        "name": "lobo",
+        "status": "STARTING",
+        "ports": ["22/tcp", "2222/tcp"],
+        "ssh": {"direct": {"host": "45.143.122.40", "port": 12204, "username": "root", "command": "ssh"}},
+        "runtime": {"ports": [{"ip": "45.143.122.40", "private": 22, "public": 12204, "type": "tcp"}]}
+    }))
+    .unwrap();
+    assert_eq!(to_instance(waiting).ssh_port, 0);
+
+    let direct_only: Pod = serde_json::from_value(json!({
+        "id": "pod-direct",
+        "name": "lobo",
+        "status": "RUNNING",
+        "ports": ["22/tcp"],
+        "ssh": {"direct": {"host": "45.143.122.40", "port": 12204, "username": "root", "command": "ssh"}}
+    }))
+    .unwrap();
+    let i = to_instance(direct_only);
+    assert_eq!((i.ssh_host.as_str(), i.ssh_port), ("45.143.122.40", 12204));
+}
+
+#[test]
 fn create_payload() {
     let p = build_create_payload(&fixture_opts(), "COMMUNITY", 0.0);
-    assert_eq!(p["volumeInGb"], 0);
+    assert_eq!(p["disk"], 80);
     assert_eq!(p["ports"], json!([]));
-    assert_eq!(p["cloudType"], "COMMUNITY");
+    assert_eq!(p["cloud"], "COMMUNITY");
     assert_eq!(p["name"], "lobo");
-    assert_eq!(p["gpuTypeIds"], json!([GPU_TYPE]));
+    assert_eq!(p["image"], "img");
+    assert_eq!(
+        p["gpu"],
+        json!({"id": GPU_TYPE, "count": 1, "minRamPerGpu": 32})
+    );
+    assert_eq!(p["entrypoint"], json!(["bash", "-c"]));
     assert_eq!(p["env"].as_object().unwrap().len(), 11);
     assert_eq!(p["env"]["LOBO_EXPIRES_AT"], "2026-09-23T22:00:00Z");
     assert!(!p["env"].as_object().unwrap().contains_key("RUNPOD_API_KEY"));
     assert!(!p.to_string().contains("R2_"));
+    // RunPod REST v2 rejects unknown v1 keys with HTTP 422.
+    for forbidden in [
+        "cloudType",
+        "imageName",
+        "gpuTypeIds",
+        "gpuCount",
+        "containerDiskInGb",
+        "volumeInGb",
+        "dockerEntrypoint",
+        "dockerStartCmd",
+        "minDownloadMbps",
+        "supportPublicIp",
+    ] {
+        assert!(p.get(forbidden).is_none(), "forbidden v1 key {forbidden}");
+    }
     for s in [
         "sha256sum -c",
         "exec /lobo/lobo-agent",
@@ -89,29 +189,25 @@ fn create_payload() {
         "podTerminate",
         "$LOBO_RELEASE_URL",
     ] {
-        assert!(p["dockerStartCmd"][0].as_str().unwrap().contains(s));
+        assert!(p["cmd"][0].as_str().unwrap().contains(s));
     }
     assert_eq!(
-        build_create_payload(&fixture_opts(), "", 0.0)["cloudType"],
+        build_create_payload(&fixture_opts(), "", 0.0)["cloud"],
         "SECURE"
     );
 }
 
 #[test]
-fn payload_min_download() {
-    assert!(
-        build_create_payload(&fixture_opts(), "SECURE", 0.0)
-            .get("minDownloadMbps")
-            .is_none()
-    );
-    assert_eq!(
-        build_create_payload(&fixture_opts(), "SECURE", 5000.0)["minDownloadMbps"],
-        5000.0
-    );
+fn payload_v2_omits_unsupported_min_download_field() {
+    for mbps in [0.0, 5000.0, 10000.0] {
+        let p = build_create_payload(&fixture_opts(), "SECURE", mbps);
+        assert!(p.get("minDownloadMbps").is_none());
+        assert_eq!(p["cloud"], "SECURE");
+    }
 }
 
 #[test]
-fn payload_matches_go() {
+fn payload_matches_v2_fixtures() {
     let mut o = fixture_opts();
     let mut expected: Value = serde_json::from_str(include_str!(
         "../../../fixtures/runpod/payload_community.json"
@@ -124,9 +220,7 @@ fn payload_matches_go() {
         "../../../fixtures/runpod/payload_secure_5000_ssh.json"
     ))
     .unwrap();
-    // JSON has one number type; Go emits integral floats without a decimal.
     expected["env"]["LOBO_MODEL"] = json!(lobo_proto::DEFAULT_MODEL);
-    expected["minDownloadMbps"] = json!(expected["minDownloadMbps"].as_f64().unwrap());
     assert_eq!(build_create_payload(&o, "SECURE", 5000.0), expected);
 }
 
@@ -142,7 +236,7 @@ async fn server() -> MockServer {
             }
             match r.method.as_str() {
                 "POST" => {
-                    if r.body_json::<Value>().unwrap()["cloudType"] == "SECURE" {
+                    if r.body_json::<Value>().unwrap()["cloud"] == "SECURE" {
                         ResponseTemplate::new(200).set_body_string(FIXTURE)
                     } else {
                         ResponseTemplate::new(500).set_body_string(
@@ -151,9 +245,28 @@ async fn server() -> MockServer {
                     }
                 }
                 "GET" if r.url.path() == "/pods" => {
-                    ResponseTemplate::new(200).set_body_string(format!("[{FIXTURE}]"))
+                    let query = r.url.query().unwrap_or_default();
+                    if query.contains("cursor=page2") {
+                        ResponseTemplate::new(200).set_body_json(json!({
+                            "pods": [{
+                                "id": "pod-page-2",
+                                "name": "lobo",
+                                "status": "RUNNING",
+                                "cost": 1.39,
+                                "createdAt": "2026-12-21T07:51:14Z"
+                            }],
+                            "pagination": {"nextCursor": null, "hasNextPage": false}
+                        }))
+                    } else {
+                        let first: Value = serde_json::from_str(FIXTURE).unwrap();
+                        ResponseTemplate::new(200).set_body_json(json!({
+                            "pods": [first],
+                            "pagination": {"nextCursor": "page2", "hasNextPage": true}
+                        }))
+                    }
                 }
                 "GET" => ResponseTemplate::new(200).set_body_string(FIXTURE),
+                "DELETE" => ResponseTemplate::new(204),
                 _ => ResponseTemplate::new(200),
             }
         })
@@ -177,7 +290,9 @@ async fn client_rest_calls() {
             .id
             .is_empty()
     );
-    assert_eq!(c.list().await.unwrap().len(), 1);
+    let pods = c.list().await.unwrap();
+    assert_eq!(pods.len(), 2);
+    assert_eq!(pods[1].id, "pod-page-2");
     assert!(!c.get("x").await.unwrap().id.is_empty());
     assert!(matches!(c.get("gone").await, Err(Error::NotFound)));
     c.delete("gone").await.unwrap();
@@ -188,6 +303,38 @@ async fn client_rest_calls() {
         .unwrap_err()
         .to_string();
     assert_eq!(e, "runpod GET /pods: HTTP 401: ");
+}
+
+#[tokio::test]
+async fn v2_client_rent_makes_single_create_per_cloud() {
+    let s = MockServer::start().await;
+    Mock::given(|_: &Request| true)
+        .respond_with(|r: &Request| {
+            let body: Value = r.body_json().unwrap();
+            if body["cloud"] == "COMMUNITY" {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "p-comm",
+                    "name": "lobo",
+                    "status": "PROVISIONING",
+                    "cost": 0.69
+                }))
+            } else {
+                ResponseTemplate::new(500).set_body_string("no gpu capacity")
+            }
+        })
+        .mount(&s)
+        .await;
+    let p = RunPodProvider {
+        api: Arc::new(Client::with_base("key", &s.uri())),
+        domain: "lobo.test".into(),
+    };
+    let mut o = fixture_opts();
+    o.cloud = "secure".into();
+    let inst = p.rent(&o, CancellationToken::new(), &|_| {}).await.unwrap();
+    assert_eq!(inst.id, "p-comm");
+    assert_eq!(inst.detail, "COMMUNITY");
+    // Exactly 1 SECURE call + 1 COMMUNITY call (no redundant 5x tier loop).
+    assert_eq!(s.received_requests().await.unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -418,17 +565,45 @@ fn private_connection_requests_tcp_and_reads_late_mapping() {
     opts.connection_host_key = "private-base64".into();
     let body = build_create_payload(&opts, "COMMUNITY", 0.0);
     assert_eq!(body["ports"], serde_json::json!(["2222/tcp"]));
-    assert_eq!(body["supportPublicIp"], true);
+    assert!(body.get("supportPublicIp").is_none());
     assert!(body["env"].get("CF_TUNNEL_TOKEN").is_none());
     assert_eq!(body["env"]["LOBO_CONNECTION"], "ssh");
-    let waiting: Pod =
-        serde_json::from_value(serde_json::json!({"id":"p","publicIp":null,"portMappings":null}))
-            .unwrap();
+    let waiting: Pod = serde_json::from_value(
+        serde_json::json!({"id":"p","publicIp":null,"portMappings":null,"runtime":null}),
+    )
+    .unwrap();
     assert_eq!(to_instance(waiting).ssh_port, 0);
-    let running: Pod = serde_json::from_value(
+    let running_v1: Pod = serde_json::from_value(
         serde_json::json!({"id":"p","publicIp":"203.0.113.7","portMappings":{"2222":30122}}),
     )
     .unwrap();
-    let i = to_instance(running);
+    let i = to_instance(running_v1);
     assert_eq!((i.ssh_host.as_str(), i.ssh_port), ("203.0.113.7", 30122));
+    let running_v2: Pod = serde_json::from_value(serde_json::json!({
+        "id": "p",
+        "status": "RUNNING",
+        "ports": ["2222/tcp"],
+        "runtime": {"ports": [{"ip": "203.0.113.8", "private": 2222, "public": 30222, "type": "tcp"}]}
+    }))
+    .unwrap();
+    let i = to_instance(running_v2);
+    assert_eq!((i.ssh_host.as_str(), i.ssh_port), ("203.0.113.8", 30222));
+}
+
+#[tokio::test]
+#[ignore = "live read-only RunPod v2 API check requiring RUNPOD_API_KEY"]
+async fn live_runpod_v2_list_read_only() {
+    let key = std::env::var("RUNPOD_API_KEY").expect("RUNPOD_API_KEY must be set");
+    let client = Client::new(&key);
+    assert_eq!(client.base_url, "https://api.runpod.io/v2");
+    let pods = client.list().await.expect("GET /v2/pods failed");
+    eprintln!("live RunPod v2 list returned {} pod(s)", pods.len());
+    for p in &pods {
+        assert!(!p.id.is_empty());
+        assert!(!p.desired_status.is_empty());
+        eprintln!(
+            "  pod id={} status={} cost={:.2}",
+            p.id, p.desired_status, p.cost_per_hr
+        );
+    }
 }

@@ -45,7 +45,7 @@ impl<'de> Deserialize<'de> for RunPodTime {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Machine {
     pub max_download_speed_mbps: i64,
@@ -54,20 +54,77 @@ pub struct Machine {
     pub disk_throughput_mbps: i64,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PodGpu {
+    pub id: String,
+    pub count: i64,
+    pub vcpu_count: f64,
+    pub memory: f64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PodSshEndpoint {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PodSsh {
+    pub direct: Option<PodSshEndpoint>,
+    pub proxy: Option<PodSshEndpoint>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PodRuntimePort {
+    pub ip: Option<String>,
+    #[serde(alias = "privatePort")]
+    pub private: Option<i64>,
+    #[serde(alias = "publicPort")]
+    pub public: Option<i64>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PodRuntime {
+    pub uptime: Option<i64>,
+    #[serde(default)]
+    pub ports: Vec<PodRuntimePort>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Pod {
     pub id: String,
     pub name: String,
+    #[serde(alias = "status")]
     pub desired_status: String,
+    #[serde(alias = "image")]
     pub image_name: String,
+    #[serde(alias = "cost")]
     pub cost_per_hr: f64,
+    #[serde(alias = "startedAt")]
     pub last_started_at: RunPodTime,
     pub created_at: RunPodTime,
     pub gpu_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<PodGpu>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<String>,
     pub public_ip: Option<String>,
     #[serde(deserialize_with = "null_ports")]
     pub port_mappings: BTreeMap<String, i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<PodSsh>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<PodRuntime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<Machine>,
 }
@@ -77,7 +134,34 @@ fn null_ports<'de, D: Deserializer<'de>>(
     Ok(Option::<BTreeMap<String, i64>>::deserialize(d)?.unwrap_or_default())
 }
 
-pub fn build_create_payload(o: &CreateOpts, cloud: &str, min_download_mbps: f64) -> Value {
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pagination {
+    #[serde(default)]
+    next_cursor: Option<String>,
+    #[serde(default)]
+    has_next_page: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ListPodsResponse {
+    V2 {
+        #[serde(default)]
+        pods: Vec<Pod>,
+        #[serde(default)]
+        pagination: Option<Pagination>,
+    },
+    Legacy(Option<Vec<Pod>>),
+}
+
+const MAX_LIST_PAGES: usize = 50;
+
+/// Build a RunPod REST v2 `POST /v2/pods` request body (`CreatePodRequest`).
+///
+/// `_min_download_mbps` is retained in the signature for API compatibility; RunPod v2
+/// rejects `minDownloadMbps` with HTTP 422 (`unevaluatedProperties: false`).
+pub fn build_create_payload(o: &CreateOpts, cloud: &str, _min_download_mbps: f64) -> Value {
     let mut env = bootstrap::env(o, "runpod");
     let mut start = bootstrap::start_script("runpod", o);
     let mut ports = Vec::<&str>::new();
@@ -89,19 +173,21 @@ pub fn build_create_payload(o: &CreateOpts, cloud: &str, min_download_mbps: f64)
     if o.connection == "ssh" {
         ports.push("2222/tcp");
     }
-    let mut payload = json!({
-        "name": POD_NAME, "imageName": o.image, "gpuTypeIds": [GPU_TYPE], "gpuCount": 1,
-        "cloudType": if cloud.is_empty() {"SECURE"} else {cloud},
-        "containerDiskInGb": 80, "volumeInGb": 0, "ports": ports,
-        "dockerEntrypoint": ["bash", "-c"], "dockerStartCmd": [start], "env": env,
-    });
-    if min_download_mbps > 0.0 {
-        payload["minDownloadMbps"] = json!(min_download_mbps);
-    }
-    if o.connection == "ssh" {
-        payload["supportPublicIp"] = json!(true);
-    }
-    payload
+    json!({
+        "name": POD_NAME,
+        "image": o.image,
+        "gpu": {
+            "id": GPU_TYPE,
+            "count": 1,
+            "minRamPerGpu": 32,
+        },
+        "cloud": if cloud.is_empty() { "SECURE" } else { cloud },
+        "disk": 80,
+        "ports": ports,
+        "entrypoint": ["bash", "-c"],
+        "cmd": [start],
+        "env": env,
+    })
 }
 
 #[async_trait]
@@ -110,6 +196,11 @@ pub trait RunPodApi: Send + Sync {
     async fn list(&self) -> Result<Vec<Pod>>;
     async fn get(&self, id: &str) -> Result<Pod>;
     async fn delete(&self, id: &str) -> Result<()>;
+    /// Whether this API backend supports per-tier `minDownloadMbps` filtering.
+    /// RunPod REST v2 does not expose host download-speed placement filters.
+    fn supports_net_tiers(&self) -> bool {
+        true
+    }
 }
 
 pub struct Client {
@@ -119,7 +210,7 @@ pub struct Client {
 }
 impl Client {
     pub fn new(key: &str) -> Self {
-        Self::with_base(key, "https://rest.runpod.io/v1")
+        Self::with_base(key, "https://api.runpod.io/v2")
     }
     pub fn with_base(key: &str, base_url: &str) -> Self {
         Self {
@@ -182,10 +273,38 @@ impl RunPodApi for Client {
         )?)
     }
     async fn list(&self) -> Result<Vec<Pod>> {
-        Ok(serde_json::from_slice::<Option<Vec<Pod>>>(
-            &self.request(Method::GET, "/pods", None).await?,
-        )?
-        .unwrap_or_default())
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_LIST_PAGES {
+            let path = match &cursor {
+                Some(c) => {
+                    let mut qs = url::form_urlencoded::Serializer::new(String::new());
+                    qs.append_pair("cursor", c);
+                    format!("/pods?{}", qs.finish())
+                }
+                None => "/pods".to_owned(),
+            };
+            let bytes = self.request(Method::GET, &path, None).await?;
+            match serde_json::from_slice::<ListPodsResponse>(&bytes)? {
+                ListPodsResponse::V2 { pods, pagination } => {
+                    all.extend(pods);
+                    match pagination {
+                        Some(p) if p.has_next_page => {
+                            let Some(next) = p.next_cursor.filter(|s| !s.is_empty()) else {
+                                break;
+                            };
+                            cursor = Some(next);
+                        }
+                        _ => break,
+                    }
+                }
+                ListPodsResponse::Legacy(pods) => {
+                    all.extend(pods.unwrap_or_default());
+                    break;
+                }
+            }
+        }
+        Ok(all)
     }
     async fn get(&self, id: &str) -> Result<Pod> {
         Ok(serde_json::from_slice(
@@ -203,6 +322,9 @@ impl RunPodApi for Client {
             Err(e) => Err(e),
         }
     }
+    fn supports_net_tiers(&self) -> bool {
+        false
+    }
 }
 pub fn is_no_capacity(msg: &str) -> bool {
     let msg = msg.to_lowercase();
@@ -212,6 +334,8 @@ pub fn is_no_capacity(msg: &str) -> bool {
         "instances available",
         "not enough",
         "no gpu",
+        "no capacity",
+        "out of stock",
     ]
     .iter()
     .any(|s| msg.contains(s))
@@ -240,9 +364,14 @@ impl Provider for RunPodProvider {
         } else {
             &["COMMUNITY"]
         };
+        let tiers: &[f64] = if self.api.supports_net_tiers() {
+            &NET_TIERS
+        } else {
+            &[0.0]
+        };
         let mut last_error = Error::NoCapacity(String::new());
         for cloud in clouds {
-            for tier in NET_TIERS {
+            for &tier in tiers {
                 if cancel.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
@@ -293,15 +422,51 @@ impl Provider for RunPodProvider {
         self.api.delete(id).await
     }
 }
+fn extract_ssh(p: &Pod) -> (String, u16) {
+    let direct = p.ssh.as_ref().and_then(|s| s.direct.as_ref());
+    if let Some(ports) = p.runtime.as_ref().map(|r| r.ports.as_slice())
+        && let Some(entry) = ports.iter().find(|m| m.private == Some(2222))
+        && let Some(port) = entry.public.and_then(|n| u16::try_from(n).ok())
+    {
+        let host = entry
+            .ip
+            .clone()
+            .or_else(|| p.public_ip.clone())
+            .or_else(|| direct.map(|d| d.host.clone()))
+            .unwrap_or_default();
+        return (host, port);
+    }
+    if let Some(port) = p
+        .port_mappings
+        .get("2222")
+        .or_else(|| p.port_mappings.get("2222/tcp"))
+        .and_then(|n| u16::try_from(*n).ok())
+    {
+        let host = p
+            .public_ip
+            .clone()
+            .or_else(|| direct.map(|d| d.host.clone()))
+            .unwrap_or_default();
+        return (host, port);
+    }
+    let wants_2222 = p
+        .ports
+        .iter()
+        .any(|port| port == "2222" || port == "2222/tcp");
+    if !wants_2222
+        && let Some(d) = direct
+        && !d.host.is_empty()
+        && d.port > 0
+    {
+        return (d.host.clone(), d.port);
+    }
+    (p.public_ip.clone().unwrap_or_default(), 0)
+}
 fn to_instance(p: Pod) -> Instance {
+    let (ssh_host, ssh_port) = extract_ssh(&p);
     Instance {
-        ssh_host: p.public_ip.unwrap_or_default(),
-        ssh_port: p
-            .port_mappings
-            .get("2222")
-            .or_else(|| p.port_mappings.get("2222/tcp"))
-            .and_then(|p| u16::try_from(*p).ok())
-            .unwrap_or_default(),
+        ssh_host,
+        ssh_port,
         provider: "runpod".into(),
         id: p.id,
         status: p.desired_status,

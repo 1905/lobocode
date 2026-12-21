@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -293,6 +293,15 @@ impl MultiFileDownload {
             self.conns
         }
     }
+    pub fn conns_per_file(&self, url: &str) -> usize {
+        let total = self.conns_for(url);
+        let n = self.files.len().max(1);
+        if total <= 1 || n == 1 {
+            total
+        } else {
+            (total / n).max(2)
+        }
+    }
 }
 
 #[async_trait]
@@ -307,10 +316,11 @@ impl Download for MultiFileDownload {
         }
         let total_bytes: i64 = self.files.iter().map(|f| f.size).sum();
         let overall_start = Instant::now();
-        let mut completed_bytes: i64 = 0;
         let last_source = Mutex::new(String::new());
         let mut deferred_verify: Vec<(&FileDownload, PathBuf)> = Vec::new();
         let mut staged: Vec<(PathBuf, &PathBuf)> = Vec::new();
+        let shard_bytes: Vec<AtomicI64> = self.files.iter().map(|_| AtomicI64::new(0)).collect();
+        let active_shards = AtomicUsize::new(self.files.len());
         let run_result: Result<f64> = async {
             for f in &self.files {
                 if let Some(parent) = f.dst.parent() {
@@ -320,25 +330,46 @@ impl Download for MultiFileDownload {
                 staged.push((part.clone(), &f.dst));
                 let verify_inline = f.urls.len() > 1 && f.chunk_sha.is_empty();
                 if f.chunk_sha.is_empty() && !verify_inline {
-                    deferred_verify.push((f, part.clone()));
+                    deferred_verify.push((f, part));
                 }
-                let base = completed_bytes;
+            }
+            let shared_cancel = cancel.child_token();
+            let _cancel_guard = shared_cancel.clone().drop_guard();
+            let futs = self.files.iter().enumerate().map(|(idx, f)| {
+                let part = &staged[idx].0;
+                let shared_cancel = &shared_cancel;
+                let cancel = &cancel;
+                let shard_bytes = &shard_bytes;
+                let active_shards = &active_shards;
                 let last_source = &last_source;
-                let part_ref = &part;
-                download_any(
-                    &cancel,
-                    &f.urls,
-                    |i, url| {
-                        let cancel = &cancel;
-                        async move {
+                let verify_inline = f.urls.len() > 1 && f.chunk_sha.is_empty();
+                async move {
+                    struct ActiveGuard<'a>(&'a AtomicUsize);
+                    impl Drop for ActiveGuard<'_> {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::Relaxed);
+                        }
+                    }
+                    let _active = ActiveGuard(active_shards);
+                    download_any(
+                        shared_cancel,
+                        &f.urls,
+                        |i, url| async move {
+                            shard_bytes[idx].store(0, Ordering::Relaxed);
                             let source = (f.make_source)(&url)?;
-                            let child = cancel.child_token();
+                            let child = shared_cancel.child_token();
                             let _guard = child.clone().drop_guard();
                             let start = Instant::now();
                             let redacted = redact_url(&url);
+                            let floor = if self.min_mbps > 0.0 {
+                                self.min_mbps
+                                    / active_shards.load(Ordering::Relaxed).max(1) as f64
+                            } else {
+                                0.0
+                            };
                             let gate = Mutex::new(SlowGate::new(
                                 self.slow_check_after,
-                                self.min_mbps,
+                                floor,
                                 redacted.clone(),
                             ));
                             let cause = Mutex::new(None);
@@ -349,10 +380,23 @@ impl Download for MultiFileDownload {
                                     *last_source.lock().unwrap() = redacted.clone();
                                 }
                                 let bytes = dp.bytes.max(received.load(Ordering::Relaxed));
-                                let agg_bytes = (base + dp.bytes).min(total_bytes);
+                                if !dp.verifying {
+                                    shard_bytes[idx]
+                                        .store(dp.bytes.clamp(0, f.size), Ordering::Relaxed);
+                                }
+                                let agg_bytes = shard_bytes
+                                    .iter()
+                                    .map(|b| b.load(Ordering::Relaxed))
+                                    .sum::<i64>()
+                                    .min(total_bytes);
                                 let mut reported = dp;
                                 reported.bytes = agg_bytes;
                                 reported.total = total_bytes;
+                                if !reported.verifying {
+                                    reported.mbps = agg_bytes as f64
+                                        / overall_start.elapsed().as_secs_f64().max(1e-9)
+                                        / 1e6;
+                                }
                                 // Reserve the final bytes==total completion event until every shard is done.
                                 if reported.bytes == total_bytes && !reported.verifying {
                                     reported.bytes = total_bytes.saturating_sub(1);
@@ -366,15 +410,16 @@ impl Download for MultiFileDownload {
                                     child.cancel();
                                 }
                             };
+                            let conns = self.conns_per_file(&url);
                             let result = if verify_inline {
                                 crate::download::download_parallel_counted(
                                     child.clone(),
                                     source.as_ref(),
-                                    part_ref,
+                                    part,
                                     f.size,
                                     &f.sha,
                                     &f.chunk_sha,
-                                    self.conns_for(&url),
+                                    conns,
                                     received.clone(),
                                     Some(&progress),
                                 )
@@ -383,11 +428,11 @@ impl Download for MultiFileDownload {
                                 crate::download::download_parallel_unverified(
                                     child.clone(),
                                     source.as_ref(),
-                                    part_ref,
+                                    part,
                                     f.size,
                                     &f.sha,
                                     &f.chunk_sha,
-                                    self.conns_for(&url),
+                                    conns,
                                     received.clone(),
                                     Some(&progress),
                                 )
@@ -400,15 +445,17 @@ impl Download for MultiFileDownload {
                                 return Err(Error::msg(error));
                             }
                             result
-                        }
-                    },
-                    |error, next| {
-                        tracing::warn!(service="lobo-agent", error=%error, next=%redact_url(next), "source failed, switching");
-                    },
-                )
-                .await?;
-                completed_bytes += f.size;
-            }
+                        },
+                        |error, next| {
+                            tracing::warn!(service="lobo-agent", error=%error, next=%redact_url(next), "source failed, switching");
+                        },
+                    )
+                    .await?;
+                    shard_bytes[idx].store(f.size, Ordering::Relaxed);
+                    Ok::<(), Error>(())
+                }
+            });
+            futures_util::future::try_join_all(futs).await?;
             let download_mbps =
                 total_bytes as f64 / overall_start.elapsed().as_secs_f64().max(1e-9) / 1e6;
             if !deferred_verify.is_empty() {
@@ -600,7 +647,20 @@ pub async fn run(get: &(dyn Fn(&str) -> Option<String> + Sync), logs: LogSource)
     let version = tokio::fs::read(RELEASE_JSON)
         .await
         .unwrap_or_else(|_| br#"{"version":"unknown"}"#.to_vec());
-    tracing::info!(service="lobo-agent", model=%model.file,ctx=cfg.ctx,spec=cfg.spec.as_str(),expires_at=%cfg.expires_at,"start");
+    let effective_ram = process::effective_ram_bytes();
+    let engram_ram_resident =
+        model.engram_offload && process::engram_ram_resident_for(effective_ram);
+    tracing::info!(
+        service = "lobo-agent",
+        model = %model.file,
+        ctx = cfg.ctx,
+        spec = cfg.spec.as_str(),
+        reasoning = cfg.reasoning.as_str(),
+        effective_ram_gib = effective_ram.map(|b| b as f64 / (1024.0 * 1024.0 * 1024.0)),
+        engram_ram_resident,
+        expires_at = %cfg.expires_at,
+        "start"
+    );
     let clean = process::clean_env();
     let life = CancellationToken::new();
     let _guard = life.clone().drop_guard();
@@ -674,6 +734,8 @@ pub async fn run(get: &(dyn Fn(&str) -> Option<String> + Sync), logs: LogSource)
                 ctx: cfg.ctx,
                 spec: cfg.spec,
                 engram_offload: model.engram_offload,
+                engram_ram_resident,
+                reasoning: cfg.reasoning,
             },
             api_key: cfg.lobo_api_key.clone(),
             env: clean,
@@ -1127,6 +1189,227 @@ mod tests {
             (last.bytes, last.total, last.verifying),
             (total, total, false)
         );
+    }
+    #[tokio::test]
+    async fn multi_file_download_runs_shards_concurrently_with_chunk_sha() {
+        let chunk = 64 << 10;
+        let b1 = data(2 * chunk + 19);
+        let b2 = data(chunk + 7);
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        struct BarrierSource {
+            bytes: Arc<Vec<u8>>,
+            barrier: Arc<tokio::sync::Barrier>,
+            entered: std::sync::atomic::AtomicBool,
+        }
+        impl std::fmt::Display for BarrierSource {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("https://barrier")
+            }
+        }
+        #[async_trait]
+        impl Source for BarrierSource {
+            async fn open(&self, offset: i64, len: i64) -> Result<(BoxRead, i64)> {
+                if !self.entered.swap(true, Ordering::SeqCst) {
+                    self.barrier.wait().await;
+                }
+                let start = offset as usize;
+                let end = if len < 0 {
+                    self.bytes.len()
+                } else {
+                    (start + len as usize).min(self.bytes.len())
+                };
+                let slice = self.bytes[start..end].to_vec();
+                Ok((
+                    Box::new(std::io::Cursor::new(slice)),
+                    self.bytes.len() as i64,
+                ))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let d1 = dir.path().join("sub/m-00001-of-00002.gguf");
+        let d2 = dir.path().join("sub/m-00002-of-00002.gguf");
+        let mk = |bytes: Arc<Vec<u8>>, b: Arc<tokio::sync::Barrier>| -> MakeSource {
+            let src = Arc::new(BarrierSource {
+                bytes,
+                barrier: b,
+                entered: std::sync::atomic::AtomicBool::new(false),
+            });
+            Arc::new(move |_| Ok(src.clone() as Arc<dyn Source>))
+        };
+        let dl = MultiFileDownload {
+            files: vec![
+                FileDownload {
+                    urls: vec!["https://barrier/1".into()],
+                    dst: d1.clone(),
+                    size: b1.len() as i64,
+                    sha: hex::encode(Sha256::digest(&*b1)),
+                    chunk_sha: chunk_table(&b1, chunk as i64),
+                    make_source: mk(b1.clone(), barrier.clone()),
+                },
+                FileDownload {
+                    urls: vec!["https://barrier/2".into()],
+                    dst: d2.clone(),
+                    size: b2.len() as i64,
+                    sha: hex::encode(Sha256::digest(&*b2)),
+                    chunk_sha: chunk_table(&b2, chunk as i64),
+                    make_source: mk(b2.clone(), barrier.clone()),
+                },
+            ],
+            conns: 32,
+            min_mbps: 0.0,
+            slow_check_after: Duration::from_secs(60),
+        };
+        assert_eq!(dl.conns_per_file("https://barrier/1"), 16);
+        assert_eq!(dl.conns_per_file("ssh://host"), 4);
+        let events = Mutex::new(Vec::new());
+        let tuning = crate::download::Tuning {
+            chunk: chunk as i64,
+            ..Default::default()
+        };
+        // A sequential loop would deadlock at the 2-party barrier and time out.
+        within(
+            Duration::from_secs(10),
+            crate::download::with_tuning(
+                tuning,
+                dl.run(CancellationToken::new(), &|p| {
+                    events.lock().unwrap().push(p);
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&d1).unwrap(), *b1);
+        assert_eq!(std::fs::read(&d2).unwrap(), *b2);
+        let events = events.into_inner().unwrap();
+        let total = (b1.len() + b2.len()) as i64;
+        // Inline chunk_sha verification skips the post-download deferred hash pass.
+        assert!(events.iter().all(|e| !e.verifying));
+        let last = events.last().unwrap();
+        assert_eq!(
+            (last.bytes, last.total, last.verifying),
+            (total, total, false)
+        );
+    }
+    #[tokio::test]
+    async fn multi_file_download_cleans_part_files_on_error_and_cancel() {
+        let chunk = 64 << 10;
+        let b1 = data(2 * chunk);
+        let s1 = RangeServer::new(b1.clone(), Fault::Normal).await;
+        let dir = tempfile::tempdir().unwrap();
+        let d1 = dir.path().join("m-1.gguf");
+        let d2 = dir.path().join("m-2.gguf");
+        let missing = s1.url.replace("/file", "/missing");
+        let dl = MultiFileDownload {
+            files: vec![
+                FileDownload {
+                    urls: vec![s1.url.clone()],
+                    dst: d1.clone(),
+                    size: b1.len() as i64,
+                    sha: hex::encode(Sha256::digest(&*b1)),
+                    chunk_sha: chunk_table(&b1, chunk as i64),
+                    make_source: chunks_or_ranges(s1.url.clone(), b1.len() as i64),
+                },
+                FileDownload {
+                    urls: vec![missing.clone()],
+                    dst: d2.clone(),
+                    size: chunk as i64,
+                    sha: "0".repeat(64),
+                    chunk_sha: vec!["0".repeat(64)],
+                    make_source: chunks_or_ranges(missing, chunk as i64),
+                },
+            ],
+            conns: 4,
+            min_mbps: 0.0,
+            slow_check_after: Duration::from_secs(60),
+        };
+        let tuning = crate::download::Tuning {
+            chunk: chunk as i64,
+            ..Default::default()
+        };
+        let err = within(
+            Duration::from_secs(10),
+            crate::download::with_tuning(tuning, dl.run(CancellationToken::new(), &|_| {})),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("404"), "{err}");
+        assert!(!d1.exists() && !d2.exists());
+        assert!(!PathBuf::from(format!("{}.part", d1.display())).exists());
+        assert!(!PathBuf::from(format!("{}.part", d2.display())).exists());
+
+        // Cancellation cleans up every shard's .part file too.
+        let cancel = CancellationToken::new();
+        let c = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            c.cancel();
+        });
+        let dl_cancel = MultiFileDownload {
+            files: vec![
+                FileDownload {
+                    urls: vec!["https://slow/1".into()],
+                    dst: d1.clone(),
+                    size: 100_000,
+                    sha: String::new(),
+                    chunk_sha: vec![],
+                    make_source: Arc::new(|_| Ok(Arc::new(Trickle))),
+                },
+                FileDownload {
+                    urls: vec!["https://slow/2".into()],
+                    dst: d2.clone(),
+                    size: 100_000,
+                    sha: String::new(),
+                    chunk_sha: vec![],
+                    make_source: Arc::new(|_| Ok(Arc::new(Trickle))),
+                },
+            ],
+            conns: 4,
+            min_mbps: 0.0,
+            slow_check_after: Duration::from_secs(60),
+        };
+        let err = within(Duration::from_secs(5), dl_cancel.run(cancel, &|_| {}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Cancelled));
+        assert!(!PathBuf::from(format!("{}.part", d1.display())).exists());
+        assert!(!PathBuf::from(format!("{}.part", d2.display())).exists());
+    }
+    #[tokio::test]
+    async fn unreachable_cdn_switches_immediately_to_hugging_face() {
+        let chunk = 64 << 10;
+        let bytes = data(2 * chunk + 13);
+        let hf = RangeServer::new(bytes.clone(), Fault::Normal).await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = listener.local_addr().unwrap();
+        drop(listener);
+        let dead_cdn = format!("http://{dead_addr}/models/dead");
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("m.gguf");
+        let dl = MultiFileDownload {
+            files: vec![FileDownload {
+                urls: vec![dead_cdn, hf.url.clone()],
+                dst: dst.clone(),
+                size: bytes.len() as i64,
+                sha: hex::encode(Sha256::digest(&*bytes)),
+                chunk_sha: chunk_table(&bytes, chunk as i64),
+                make_source: chunks_or_ranges(hf.url.clone(), bytes.len() as i64),
+            }],
+            conns: 4,
+            min_mbps: 0.0,
+            slow_check_after: Duration::from_secs(60),
+        };
+        let tuning = crate::download::Tuning {
+            chunk: chunk as i64,
+            ..Default::default()
+        };
+        within(
+            Duration::from_secs(3),
+            crate::download::with_tuning(tuning, dl.run(CancellationToken::new(), &|_| {})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), *bytes);
+        assert!(hf.calls() > 0);
     }
     #[test]
     fn slow_gate_decides_once_after_20s() {
