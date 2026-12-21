@@ -1,0 +1,72 @@
+[package]
+name = "lobocode-app"
+version = "0.2.5"
+edition = "2024"
+rust-version = "1.98"
+
+[workspace]
+
+[features]
+devtools = ["zgx-script/inspect", "zgx-run/inspect"]
+
+[lib]
+name = "lobocode_app"
+
+[[bin]]
+name = "lobocode"
+path = "src/main.rs"
+
+[lints.clippy]
+all = "warn"
+
+[dependencies]
+zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31", default-features = false }
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31", default-features = false }
+zgx-run = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31", default-features = false }
+zgx = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31", default-features = false }
+lobo-core = { path = "../crates/lobo-core" }
+lobo-proto = { path = "../crates/lobo-proto" }
+tiny-skia = "=0.12.0"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+tokio-util = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "stream", "json"] }
+libc = "0.2"
+tempfile = "3"
+chrono = { version = "0.4", default-features = false, features = ["std", "serde", "clock"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "=0.6.4"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSDockTile", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSPanel", "NSPasteboard", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSNotification", "NSObject", "NSString", "block2", "NSData", "NSURL", "NSArray", "NSGeometry"] }
+objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+
+[build-dependencies]
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31", default-features = false }
+
+[dev-dependencies]
+wiremock = "0.6"
+lobo-core = { path = "../crates/lobo-core", features = ["testkit"] }
+tokio = { version = "1", features = ["test-util", "net", "io-util"] }
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31" }
+winit = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31" }
+accesskit_macos = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31" }
+accesskit_consumer = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31" }
+accesskit_atspi_common = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31" }
+accesskit_unix = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31" }
+accesskit_windows = { git = "https://github.com/zeronsh/zgx", rev = "e3f35a5462144d07e6dd99af360f28a87c8d1b31" }
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = "line-tables-only"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

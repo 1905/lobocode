@@ -41,12 +41,13 @@ The desktop app installs from its DMG and does not require the CLI. Install the 
 brew install 1905/tap/lobo
 ```
 
-**Rust development build** (Rust from `rust-toolchain.toml`; Node.js and pnpm for the app):
+**Rust development build** (Rust from `rust-toolchain.toml`):
 
 ```sh
 git clone https://github.com/1905/lobocode && cd lobocode
 make rust-build-lobo # → bin/lobo-rs; does not replace the installed CLI
 make install-mac    # optional: the menu bar app → /Applications/lobocode.app
+make zgx-tools     # once: zgx and luau-lsp for make app-test / app-lint
 ```
 
 The source still contains the legacy Go CLI and its `make install` target. Homebrew installs the Rust CLI.
@@ -196,11 +197,11 @@ The app and CLI connect only through private SSH. They select RunPod hosts with 
 
 | Area | Source | Checks |
 |---|---|---|
-| Shared protocol | `crates/lobo-proto` | `make proto-ts` |
+| Shared protocol | `crates/lobo-proto` | `make rust-test` |
 | Pod agent and shared core | `crates/lobo-agent`, `crates/lobo-core` | `make rust-test rust-lint` on Feesh |
 | Rust CLI and TUI | `crates/lobo-cli` | `cargo test -p lobo-cli --test tui_parity` |
-| Native app | `app/src-tauri`, `app/ui` | `make app-lint`, `pnpm -C app/ui test` |
-| Native UI smoke | `app/e2e` | `make app-e2e` (cloud setup, legacy migration and removed IPC) |
+| Native app | `app/src`, `app/ui` (Luau) | `make app-test`, `make app-lint` |
+| Native UI smoke | `app/tests/host_ui.rs` | `make app-test` (legacy setup, refused local provider, settings save, OpenCode picker) |
 
 The app calls the shared Rust core directly and does not bundle the CLI. Go source and frozen compatibility fixtures remain until cutover.
 
