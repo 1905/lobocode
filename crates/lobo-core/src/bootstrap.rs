@@ -51,6 +51,7 @@ pub fn script(provider: &str) -> String {
     let terminate = match provider {
         "runpod" => RUNPOD_TERMINATE,
         "vast" => VAST_TERMINATE,
+        "lium" => "true",
         _ => "",
     };
     format!("{SCRIPT_START}{terminate}{SCRIPT_END}")

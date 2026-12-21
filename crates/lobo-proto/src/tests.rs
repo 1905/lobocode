@@ -80,7 +80,7 @@ fn release_fixtures_and_go_pin() {
         include_str!("../../../internal/release/manifest.go")
             .contains(&format!("DefaultLlamaImage = \"{DEFAULT_LLAMA_IMAGE}\""))
     );
-    assert_eq!(DEFAULT_MODEL, "qwen38-q6");
+    assert_eq!(DEFAULT_MODEL, "qwen4-q4");
     assert_eq!(DEFAULT_MODEL, DEFAULT_CLOUD_MODEL);
     assert_eq!(
         DEFAULT_DEFAULTS,
@@ -137,48 +137,69 @@ fn catalog_contains_only_supported_cloud_model() {
     for m in catalog::all() {
         assert!(m.gpu);
         assert!(!m.local);
-        assert_eq!(m.sha256.len(), 64);
-        assert_eq!(
-            m.url("https://pub-x.r2.dev/"),
-            format!("https://pub-x.r2.dev/models/{}", m.sha256)
-        );
-        assert_eq!(
-            m.chunk_sha.len() as i64,
-            (m.size + catalog::CHUNK_SIZE - 1) / catalog::CHUNK_SIZE
-        );
-        assert!(
-            m.chunk_sha
-                .iter()
-                .all(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-        );
+        for f in m.files() {
+            assert_eq!(f.sha256.len(), 64);
+            assert_eq!(
+                f.url("https://pub-x.r2.dev/"),
+                format!("https://pub-x.r2.dev/models/{}", f.sha256)
+            );
+            if !f.chunk_sha.is_empty() {
+                assert_eq!(
+                    f.chunk_sha.len() as i64,
+                    (f.size + catalog::CHUNK_SIZE - 1) / catalog::CHUNK_SIZE
+                );
+                assert!(
+                    f.chunk_sha
+                        .iter()
+                        .all(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                );
+            }
+        }
     }
     assert_eq!(
         catalog::get("x").unwrap_err().to_string(),
-        "unknown model \"x\", valid: qwen38-q6"
+        "unknown model \"x\", valid: qwen4-q4"
     );
-    for retired in ["q6", "q8"] {
+    for retired in ["q6", "q8", "qwen38-q6"] {
         assert_eq!(
             catalog::get(retired).unwrap_err().to_string(),
-            format!("unknown model {retired:?}, valid: qwen38-q6")
+            format!("unknown model {retired:?}, valid: qwen4-q4")
         );
     }
-    assert_eq!(catalog::min_free_mib(22430999840), 23951);
+    assert_eq!(catalog::min_free_mib(24719106144), 26133);
 }
 
 #[test]
-fn catalog_cloud_entry_qwen38() {
-    let m = catalog::get("qwen38-q6").unwrap();
-    assert_eq!(m.alias, "qwen3.8-27b-abliterated-q6");
-    assert_eq!(m.repo, "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF");
-    assert_eq!(m.file, "Huihui-Qwen3.8-27B-abliterated-Q6_K.gguf");
-    assert_eq!(m.size, 22430999840);
+fn catalog_cloud_entry_qwen4() {
+    let m = catalog::get("qwen4-q4").unwrap();
+    assert_eq!(m.alias, "qwen4-35b-a3b-abliterated-q4");
+    assert_eq!(m.repo, "huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF");
+    assert_eq!(
+        m.file,
+        "unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    );
+    assert_eq!(m.size, 24719106144);
     assert_eq!(
         m.sha256,
-        "a5c159519d7bdba523578977d649dbfc48f2e47277ec77edd77670003b5b2492"
+        "b0c91ab0199b50748a499ec539b38b30be6cdf03e14939d217406c8ce2d30c3c"
     );
+    assert_eq!(m.extra_files.len(), 1);
+    assert_eq!(
+        m.extra_files[0].file,
+        "unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+    );
+    assert_eq!(m.extra_files[0].size, 11520258240);
+    assert_eq!(
+        m.extra_files[0].sha256,
+        "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+    );
+    assert!(m.engram_offload);
+    assert_eq!(m.vram_bytes(), 24719106144);
+    assert_eq!(m.total_size(), 24719106144 + 11520258240);
+    assert_eq!(m.files().len(), 2);
     assert_eq!(
         (m.name.as_str(), m.quant.as_str(), m.local),
-        ("qwen3.8-27b abliterated", "Q6_K", false)
+        ("qwen4-35b-a3b abliterated", "UD-Q4_K_XL", false)
     );
     let gpu: Vec<_> = catalog::all()
         .iter()
@@ -186,18 +207,21 @@ fn catalog_cloud_entry_qwen38() {
         .map(|m| m.id.as_str())
         .collect();
     assert_eq!(gpu, [DEFAULT_CLOUD_MODEL]);
-    assert_eq!(m.chunk_sha.len(), 84);
     assert_eq!(
         m.hf_url(),
-        "https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF/resolve/main/Huihui-Qwen3.8-27B-abliterated-Q6_K.gguf"
+        "https://huggingface.co/huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF/resolve/main/unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
     );
-    assert_eq!(catalog::ids(), ["qwen38-q6"]);
-    assert_eq!(catalog::get(DEFAULT_CLOUD_MODEL).unwrap().id, "qwen38-q6");
+    assert_eq!(
+        m.extra_files[0].hf_url(&m.repo),
+        "https://huggingface.co/huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF/resolve/main/unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+    );
+    assert_eq!(catalog::ids(), ["qwen4-q4"]);
+    assert_eq!(catalog::get(DEFAULT_CLOUD_MODEL).unwrap().id, "qwen4-q4");
     assert!(
         catalog::get("x")
             .unwrap_err()
             .to_string()
-            .ends_with("valid: qwen38-q6")
+            .ends_with("valid: qwen4-q4")
     );
 }
 
@@ -231,7 +255,8 @@ fn export_bindings_schema() {
         ConfigShow,
         UpRequest,
         Readiness,
-        catalog::Model
+        catalog::Model,
+        catalog::ModelFile
     );
     let mut names = std::fs::read_dir(&dir)
         .unwrap()
@@ -259,6 +284,7 @@ fn export_bindings_schema() {
         "UpRequest",
         "Readiness",
         "Model",
+        "ModelFile",
     ]
     .map(|s| format!("{s}.ts"));
     expected.sort();
@@ -284,7 +310,7 @@ fn app_request_and_readiness_wire() {
         serde_json::to_value(UpRequest::default()).unwrap(),
         serde_json::json!({"provider":null,"model":null,"ctx":null,"source":null,"cloud":null})
     );
-    let value = serde_json::json!({"exists":true,"cloud_ready":true,"ready":true,"local_supported":false,"providers":["runpod"],"default_provider":"runpod","default_model":"qwen38-q6","local_port":0,"error":null});
+    let value = serde_json::json!({"exists":true,"cloud_ready":true,"ready":true,"local_supported":false,"providers":["runpod"],"default_provider":"runpod","default_model":"qwen4-q4","local_port":0,"error":null});
     let r: Readiness = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(r).unwrap(), value);
 }

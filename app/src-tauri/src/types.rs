@@ -204,7 +204,7 @@ impl From<&lobo_proto::catalog::Model> for CatalogEntry {
             name: m.name.clone(),
             quant: m.quant.clone(),
             repo: m.repo.clone(),
-            size: m.size,
+            size: m.total_size(),
         }
     }
 }

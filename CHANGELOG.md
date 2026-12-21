@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Switch the cloud model to `qwen4-q4` (`huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF`, Unsloth `UD-Q4_K_XL`: 24.72 GB MoE+MTP shard in VRAM + 11.52 GB Engram shard offloaded via `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`), with multi-shard atomic staging/verification, `DEFAULT_LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda-b13537`, and `MTP_DRAFT_MAX=2`. Saved `qwen38-q6` and recognized retired default image tags migrate to `qwen4-q4` / `latest-qwen4-q4`. (Note: publish `ghcr.io/1905/lobocode:latest-qwen4-q4` before releasing the app/CLI.)
+- Add **Lium.io** GPU provider support (`LIUM_API_KEY`, `LOBO_LIUM_MAX_DPH`) across core, CLI wizard, and Mac app settings, with boot-specific pod naming/ownership verification, strict error-code classification, no-redirect API client, secret scrubbing, and accurate non-self-deleting disclosure (`termination_hours` enforces server-side hard expiry; client `Stop`/`lobo down` handles earlier deletion).
+- Remove stale `ssh.sock` before spawning a replacement SSH master after SIGKILL, while refusing to unlink an active master's control socket (PR #4 + review hardening).
+- A start rents another GPU when the pod's GPU stays above 50 % utilization for 35 s (two agent samples) while the weights download or verify, resetting the timer on missing/unrelated observations.
+- Vast and Lium skip hosts that did not reach Ready earlier in the same app session (failed or cancelled starts) until restart, naming each skipped offer/executor in the start log.
+- Settings → Defaults adds a `pod image` field (`LOBO_IMAGE`, default `ghcr.io/1905/lobocode:latest-qwen4-q4`) with strict OCI repository validation; a GHCR tag resolves to a digest before each start, a digest passes through, and legacy `LOBO_IMAGE_REPO` migrates on save.
+
 ## App 0.2.5, image 0.2.6, CLI 0.2.0 — 2026-10-31
 
 Published: app `app-v0.2.5` (DMG sha256 in `SHA256SUMS`), CLI `v0.2.0` (Homebrew `1905/tap/lobo`, four archives), image `latest-qwen38-q6` = `sha256:9e844775378310a06675adff793d83e6a17965d2a575cb41be15b3b8302dcaa0` from `9ddbcad`. Live check: RunPod Secure RTX 5090 with a legacy Cloudflare configuration connected over SSH, Ready in 80 s, chat and tool call passed, 145.6 tok/s on code. Rollback image: `sha256:7b53f3158c91042cf8ce6375c9a4f24918f894db7b353d32025e574aa8a51604` (0.2.5).

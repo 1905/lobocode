@@ -43,9 +43,9 @@ fn nonempty(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.into())
 }
 fn require_cloud_provider(name: &str) -> Result<()> {
-    if !matches!(name, "runpod" | "vast") {
+    if !matches!(name, "runpod" | "vast" | "lium") {
         return Err(Error::Config(format!(
-            "unsupported provider {name:?}; use runpod or vast"
+            "unsupported provider {name:?}; use runpod, vast or lium"
         )));
     }
     Ok(())

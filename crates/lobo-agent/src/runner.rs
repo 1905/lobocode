@@ -227,6 +227,8 @@ impl Runner {
                 let mut s = self.state.lock().unwrap();
                 if p.verifying && s.status.stage == Stage::Download {
                     Self::change_stage(&mut s, Stage::Verify, String::new());
+                } else if !p.verifying && s.status.stage == Stage::Verify {
+                    Self::change_stage(&mut s, Stage::Download, String::new());
                 }
                 if !p.source.is_empty() {
                     s.status.timings.download_source = p.source.clone();
@@ -380,7 +382,7 @@ mod tests {
         wait_stage(&r, Stage::Ready).await;
         tokio::time::sleep(Duration::from_millis(15)).await;
         let s = r.status();
-        assert_eq!(s.model, "qwen38-q6");
+        assert_eq!(s.model, "qwen4-q4");
         assert_eq!(s.download.bytes, 5);
         assert!(s.llama.is_some());
         assert!(s.gpu.is_some());

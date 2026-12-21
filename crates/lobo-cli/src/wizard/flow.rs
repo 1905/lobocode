@@ -38,6 +38,11 @@ fn flow(p: &mut dyn Prompter, path: &Path, mut s: WizardState) -> PromptResult<W
             "cloud.vast.ai → Account → API keys. Optional.",
             s.current("VASTAI_API_KEY"),
         ),
+        &|_| Ok(()),
+    )?;
+    s.lium = p.secret(
+        "1/4 · GPU providers · Lium.io API key",
+        &secret_desc("lium.io → API keys. Optional.", s.current("LIUM_API_KEY")),
         &|v| s.provider_keys(v),
     )?;
     let opts = if s.current("LOBO_API_KEY").is_empty() {
@@ -57,11 +62,15 @@ fn flow(p: &mut dyn Prompter, path: &Path, mut s: WizardState) -> PromptResult<W
         &opts,
         &s.api_key,
     )?;
-    if s.both_keys() {
+    if s.multi_keys() {
+        let choices = s.configured_provider_options();
+        if !choices.iter().any(|(_, id)| *id == s.provider) {
+            s.provider = choices[0].1.into();
+        }
         s.provider = p.select(
             "3/4 · Provider · Default provider",
-            "Both keys are set. `lobo up --provider …` still overrides this.",
-            &provider_options(),
+            "Multiple provider keys are set. `lobo up --provider …` still overrides this.",
+            &choices,
             &s.provider,
         )?;
     }
@@ -99,6 +108,14 @@ fn flow(p: &mut dyn Prompter, path: &Path, mut s: WizardState) -> PromptResult<W
             "3/4 · Vast.ai · Vast max price, $/h",
             "Offers above this are skipped. Empty = 1.20.",
             &s.vast_dph,
+            &positive_float,
+        )?;
+    }
+    if !s.lium_key().is_empty() {
+        s.lium_dph = p.text(
+            "3/4 · Lium.io · Lium max price, $/h",
+            "Executors above this are skipped. Empty = 1.20.",
+            &s.lium_dph,
             &positive_float,
         )?;
     }
@@ -149,7 +166,7 @@ mod tests {
                 "rp"
             } else if t.contains("Cloudflare") {
                 "token"
-            } else if self.both {
+            } else if t.contains("Vast.ai API") && self.both {
                 "vast"
             } else {
                 ""
@@ -224,6 +241,7 @@ mod tests {
                 "lobo config",
                 "RunPod API key",
                 "Vast.ai API key",
+                "Lium.io API key",
                 "LOBO API key",
                 "Context size",
                 "Idle minutes",
@@ -245,7 +263,7 @@ mod tests {
             .unwrap();
         assert_eq!(r["LOBO_CTX"], "8192");
         assert_eq!(p.checks, 2);
-        assert_eq!(p.titles[4], "3/4 · Provider · Default provider");
+        assert_eq!(p.titles[5], "3/4 · Provider · Default provider");
         assert!(p.titles.iter().any(|s| s.ends_with("Vast max price, $/h")));
     }
     #[test]

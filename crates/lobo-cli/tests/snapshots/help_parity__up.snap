@@ -16,7 +16,7 @@ Flags:
       --max-life <duration>  hard pod lifetime, e.g. 12h (0 = built-in default)
       --min-mbps <int>       minimum advertised Vast host download speed in MB/s (0 = LOBO_MIN_MBPS or 100)
       --plain[=<PLAIN>]      log lines instead of the TUI
-      --provider <string>    runpod or vast (default: LOBO_PROVIDER, else the one with a key, runpod first)
+      --provider <string>    runpod, vast or lium (default: LOBO_PROVIDER, else the one with a key, runpod first)
   -h, --help                 help for up
 
 Global Flags:

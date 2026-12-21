@@ -165,6 +165,7 @@ pub async fn chat(hc: &reqwest::Client, base_url: &str, key: &str, model: &str) 
         base_url,
         key,
         json!({"model":model,"stream":true,"temperature":0.2,"max_tokens":200,
+        "chat_template_kwargs":{"enable_thinking":false},
         "messages":[{"role":"user","content":"Explain Go channels in 3 concise bullet points."}]}),
     )
     .await?;

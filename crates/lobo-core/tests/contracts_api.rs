@@ -93,12 +93,12 @@ fn contracts_p3_signatures() {
         &http,
         "https://unused",
         "k",
-        "qwen38-q6",
+        "qwen4-q4",
     ));
     output::<Vec<u8>, _>(lobo_core::checks::tool_call(
         &http,
         "https://unused",
         "k",
-        "qwen38-q6",
+        "qwen4-q4",
     ));
 }

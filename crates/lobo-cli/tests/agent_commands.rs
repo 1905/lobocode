@@ -156,9 +156,9 @@ async fn logs_preserve_bytes_and_forward_count_and_auth() {
 #[tokio::test]
 async fn chat_tool_output_truncation_and_models() {
     for (model, text) in [
-        ("qwen38-q6", "hello".to_owned()),
+        ("qwen4-q4", "hello".to_owned()),
         ("", "x".repeat(250)),
-        ("qwen38-q6", format!("{}é-tail", "a".repeat(199))),
+        ("qwen4-q4", format!("{}é-tail", "a".repeat(199))),
     ] {
         let f = Fixture::new().await;
         f.agent(200, model).await;
@@ -198,7 +198,7 @@ async fn chat_tool_output_truncation_and_models() {
 #[tokio::test]
 async fn agent_and_tool_failures_remain_errors() {
     let f = Fixture::new().await;
-    f.agent(503, "qwen38-q6").await;
+    f.agent(503, "qwen4-q4").await;
     let (code, out, err) = f.invoke(&["test"]).await;
     assert_eq!(code, 1);
     assert!(out.is_empty());
@@ -210,7 +210,7 @@ async fn agent_and_tool_failures_remain_errors() {
         )
     );
     let f = Fixture::new().await;
-    f.agent(200, "qwen38-q6").await;
+    f.agent(200, "qwen4-q4").await;
     Mock::given(method("POST")).respond_with(|r: &Request| {
         let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
         if body["stream"] == true {ResponseTemplate::new(200).set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n")}

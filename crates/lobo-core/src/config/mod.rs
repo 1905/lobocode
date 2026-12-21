@@ -33,7 +33,10 @@ pub struct Laptop {
     pub feesh_http_url: String,
     pub vast_api_key: String,
     pub vast_max_dph: String,
+    pub lium_api_key: String,
+    pub lium_max_dph: String,
     pub pod_image: String,
+    pub image: String,
     pub image_repo: String,
     pub model_base_url: String,
     pub provider: String,
@@ -62,7 +65,10 @@ impl Laptop {
             feesh_http_url: get("LOBO_FEESH_HTTP_URL"),
             vast_api_key: get("VASTAI_API_KEY"),
             vast_max_dph: get("LOBO_VAST_MAX_DPH"),
+            lium_api_key: get("LIUM_API_KEY"),
+            lium_max_dph: get("LOBO_LIUM_MAX_DPH"),
             pod_image: get("LOBO_POD_IMAGE"),
+            image: get("LOBO_IMAGE"),
             image_repo: get("LOBO_IMAGE_REPO"),
             model_base_url: get("LOBO_MODEL_BASE_URL"),
             provider: get("LOBO_PROVIDER"),
@@ -99,14 +105,25 @@ impl Laptop {
     pub fn uses_ssh(&self) -> bool {
         self.connection_mode().is_ok()
     }
-    pub fn image_repo(&self) -> String {
-        let v = self.image_repo.trim();
-        if v.is_empty() {
-            return crate::images::REPOSITORY.to_owned();
+    /// `LOBO_IMAGE`, else the legacy `LOBO_IMAGE_REPO` with the default model tag.
+    pub fn image(&self) -> String {
+        let image = self.image.trim();
+        if !image.is_empty() {
+            if crate::images::is_retired_default_image(image) {
+                return crate::images::default_image();
+            }
+            return image.to_owned();
         }
-        let v = v.to_lowercase();
-        let v = v.strip_prefix("ghcr.io/").unwrap_or(&v);
-        v.trim_end_matches('/').to_owned()
+        let repo = self.image_repo.trim().to_lowercase();
+        if repo.is_empty() {
+            return crate::images::default_image();
+        }
+        let repo = repo.strip_prefix("ghcr.io/").unwrap_or(&repo);
+        format!(
+            "ghcr.io/{}:latest-{}",
+            repo.trim_end_matches('/'),
+            lobo_proto::DEFAULT_MODEL
+        )
     }
     pub fn model_base_url(&self) -> String {
         let v = self.model_base_url.trim().trim_end_matches('/');
@@ -126,9 +143,12 @@ impl Laptop {
         format!("http://127.0.0.1:{}/v1", self.cloud_port())
     }
     pub fn require_provider_key(&self) -> Result<()> {
-        if self.runpod_api_key.is_empty() && self.vast_api_key.is_empty() {
+        if self.runpod_api_key.is_empty()
+            && self.vast_api_key.is_empty()
+            && self.lium_api_key.is_empty()
+        {
             Err(Error::Config(
-                "config: set RUNPOD_API_KEY or VASTAI_API_KEY".into(),
+                "config: set RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY".into(),
             ))
         } else {
             Ok(())
@@ -175,6 +195,7 @@ impl Laptop {
             ("R2_ACCESS_KEY", &self.r2.access_key),
             ("R2_SECRET_KEY", &self.r2.secret_key),
             ("VASTAI_API_KEY", &self.vast_api_key),
+            ("LIUM_API_KEY", &self.lium_api_key),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.clone()))
@@ -209,6 +230,9 @@ impl Laptop {
         if !self.vast_api_key.is_empty() {
             out.push("vast".into());
         }
+        if !self.lium_api_key.is_empty() {
+            out.push("lium".into());
+        }
         out
     }
     pub fn default_provider(&self) -> String {
@@ -223,7 +247,7 @@ impl Laptop {
 /// Saved retired IDs migrate in memory. Explicit selections use catalog validation.
 fn saved_model(model: &str) -> &str {
     match model {
-        "q6" | "q8" => lobo_proto::DEFAULT_MODEL,
+        "q6" | "q8" | "qwen38-q6" => lobo_proto::DEFAULT_MODEL,
         _ => model,
     }
 }
@@ -261,6 +285,7 @@ pub struct Defaults {
     pub max_hours: i64,
     pub min_mbps: i64,
     pub vast_max_dph: f64,
+    pub lium_max_dph: f64,
 }
 pub fn defaults_partial(l: &Laptop) -> (Defaults, BTreeMap<String, String>) {
     let mut bad = BTreeMap::new();
@@ -289,7 +314,7 @@ pub fn defaults_partial(l: &Laptop) -> (Defaults, BTreeMap<String, String>) {
             } else {
                 l.provider.clone()
             },
-            &["runpod", "vast"],
+            &["runpod", "vast", "lium"],
         ),
         model: one_of(
             "LOBO_MODEL",
@@ -299,18 +324,15 @@ pub fn defaults_partial(l: &Laptop) -> (Defaults, BTreeMap<String, String>) {
         cloud: one_of("LOBO_CLOUD", &l.cloud, &["secure", "community"]),
         ..Default::default()
     };
-    let repo = l.image_repo();
-    let parts: Vec<&str> = repo.split('/').collect();
-    let name_ok = |p: &&str| {
-        !p.is_empty()
-            && p.bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
-    };
-    if parts.len() < 2 || !parts.iter().all(name_ok) {
-        bad.insert(
-            "LOBO_IMAGE_REPO".into(),
-            format!("want <owner>/<name>, got {:?}", l.image_repo.trim()),
-        );
+    if let Err(e) = crate::images::ImageRef::parse(&l.image()) {
+        if l.image.trim().is_empty() {
+            bad.insert(
+                "LOBO_IMAGE_REPO".into(),
+                format!("want <owner>/<name>, got {:?}", l.image_repo.trim()),
+            );
+        } else {
+            bad.insert("LOBO_IMAGE".into(), e);
+        }
     }
     let base = l.model_base_url();
     if !(base.starts_with("https://") && valid_url(&base)) {
@@ -345,6 +367,17 @@ pub fn defaults_partial(l: &Laptop) -> (Defaults, BTreeMap<String, String>) {
                 bad.insert(
                     "LOBO_VAST_MAX_DPH".into(),
                     format!("want $/h > 0, got {:?}", l.vast_max_dph),
+                );
+            }
+        }
+    }
+    if !l.lium_max_dph.is_empty() {
+        match l.lium_max_dph.parse::<f64>() {
+            Ok(n) if n > 0.0 => d.lium_max_dph = n,
+            _ => {
+                bad.insert(
+                    "LOBO_LIUM_MAX_DPH".into(),
+                    format!("want $/h > 0, got {:?}", l.lium_max_dph),
                 );
             }
         }

@@ -153,7 +153,7 @@ fn help_facts_match_go() {
                 ),
                 (
                     "provider",
-                    "runpod or vast (default: LOBO_PROVIDER, else the one with a key, runpod first)",
+                    "runpod, vast or lium (default: LOBO_PROVIDER, else the one with a key, runpod first)",
                 ),
             ] {
                 expected.flags.get_mut(flag).unwrap().help = help.into();

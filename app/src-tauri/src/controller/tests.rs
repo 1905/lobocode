@@ -138,7 +138,7 @@ impl Backend for FakeBackend {
                 ready: self.ready.load(Ordering::SeqCst),
                 cloud_ready: self.ready.load(Ordering::SeqCst),
                 default_provider: "runpod".into(),
-                default_model: "qwen38-q6".into(),
+                default_model: "qwen4-q4".into(),
                 local_port: 8931,
                 ..Default::default()
             },
@@ -366,7 +366,7 @@ async fn opencode_off_info_keeps_path_and_never_queries_runtime() {
     let b = crate::opencode::tests::FixtureBackend::new(
         "http://127.0.0.1:1234/v1",
         "runpod",
-        "qwen38-q6",
+        "qwen4-q4",
     );
     let c = setup_controller(b.clone());
     c.change(|s| {
@@ -389,7 +389,7 @@ async fn opencode_selected_valid_file_remains_usable_when_default_is_invalid() {
     let b = crate::opencode::tests::FixtureBackend::new(
         "http://127.0.0.1:1234/v1",
         "runpod",
-        "qwen38-q6",
+        "qwen4-q4",
     );
     let c = setup_controller(b.clone());
     std::fs::write(b.destination(), "{ bad: private-parser-secret }").unwrap();
@@ -409,7 +409,7 @@ async fn opencode_selected_valid_file_remains_usable_when_default_is_invalid() {
     assert_eq!(info.path, selected.to_string_lossy());
     assert_eq!(
         info.model_alias,
-        Some(lobo_proto::catalog::get("qwen38-q6").unwrap().alias.clone())
+        Some(lobo_proto::catalog::get("qwen4-q4").unwrap().alias.clone())
     );
     assert_eq!(info.context, Some(4096));
     assert!(info.warnings.is_empty());
@@ -424,7 +424,7 @@ async fn opencode_stop_settings_and_change_back_during_http_invalidate_setup() {
         let b = crate::opencode::tests::FixtureBackend::new(
             &format!("{}/v1", server.uri()),
             "runpod",
-            "qwen38-q6",
+            "qwen4-q4",
         );
         let c = setup_controller(b.clone());
         let original = b.bytes();
@@ -433,11 +433,11 @@ async fn opencode_stop_settings_and_change_back_during_http_invalidate_setup() {
             match mutation {
                 0 => controller.stop(),
                 1 => { controller.begin_config_write(); controller.end_config_write(); },
-                2 => { controller.set_model("qwen38-q6".into()); controller.set_model("qwen38-q6".into()); },
+                2 => { controller.set_model("qwen4-q4".into()); controller.set_model("qwen4-q4".into()); },
                 3 => { controller.set_provider("vast".into()).unwrap(); controller.set_provider("runpod".into()).unwrap(); },
                 _ => unreachable!(),
             }
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":[{"id":lobo_proto::catalog::get("qwen38-q6").unwrap().alias}]}))
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":[{"id":lobo_proto::catalog::get("qwen4-q4").unwrap().alias}]}))
         }).expect(1).mount(&server).await;
         assert!(c.configure_opencode(setup_path(&b), true).await.is_err());
         assert_eq!(b.bytes(), original);
@@ -454,7 +454,7 @@ async fn opencode_duplicate_and_cancelled_verification_release_reservation() {
     let b = crate::opencode::tests::FixtureBackend::new(
         "http://127.0.0.1:1234/v1",
         "runpod",
-        "qwen38-q6",
+        "qwen4-q4",
     );
     b.gated.store(true, Ordering::SeqCst);
     let c = setup_controller(b.clone());
@@ -484,11 +484,11 @@ async fn opencode_stale_owner_stop_or_selection_before_final_callback_rejects() 
     use wiremock::MockServer;
     for mutation in 0..3 {
         let server = MockServer::start().await;
-        crate::opencode::tests::serve_models(&server, "qwen38-q6", 1).await;
+        crate::opencode::tests::serve_models(&server, "qwen4-q4", 1).await;
         let b = crate::opencode::tests::FixtureBackend::new(
             &format!("{}/v1", server.uri()),
             "runpod",
-            "qwen38-q6",
+            "qwen4-q4",
         );
         let c = setup_controller(b.clone());
         let original = b.bytes();
@@ -504,8 +504,8 @@ async fn opencode_stale_owner_stop_or_selection_before_final_callback_rejects() 
                 controller.stop();
             }
             _ => {
-                controller.set_model("qwen38-q6".into());
-                controller.set_model("qwen38-q6".into());
+                controller.set_model("qwen4-q4".into());
+                controller.set_model("qwen4-q4".into());
             }
         }));
         assert!(c.configure_opencode(setup_path(&b), true).await.is_err());
@@ -522,11 +522,11 @@ async fn opencode_stale_owner_stop_or_selection_before_final_callback_rejects() 
 async fn opencode_commit_and_noop_retain_both_gates_until_backend_returns() {
     use wiremock::MockServer;
     let server = MockServer::start().await;
-    crate::opencode::tests::serve_models(&server, "qwen38-q6", 2).await;
+    crate::opencode::tests::serve_models(&server, "qwen4-q4", 2).await;
     let b = crate::opencode::tests::FixtureBackend::new(
         &format!("{}/v1", server.uri()),
         "runpod",
-        "qwen38-q6",
+        "qwen4-q4",
     );
     let c = setup_controller(b.clone());
     let controller = c.clone();
@@ -559,11 +559,11 @@ async fn opencode_commit_and_noop_retain_both_gates_until_backend_returns() {
 async fn opencode_panic_after_validation_cleans_files_and_does_not_poison_app_gates() {
     use wiremock::MockServer;
     let server = MockServer::start().await;
-    crate::opencode::tests::serve_models(&server, "qwen38-q6", 2).await;
+    crate::opencode::tests::serve_models(&server, "qwen4-q4", 2).await;
     let b = crate::opencode::tests::FixtureBackend::new(
         &format!("{}/v1", server.uri()),
         "runpod",
-        "qwen38-q6",
+        "qwen4-q4",
     );
     let c = setup_controller(b.clone());
     let original = b.bytes();
@@ -591,7 +591,7 @@ async fn opencode_preparation_panic_releases_reservation() {
     let b = crate::opencode::tests::FixtureBackend::new(
         "http://127.0.0.1:1234/v1",
         "runpod",
-        "qwen38-q6",
+        "qwen4-q4",
     );
     b.panic_prepare.store(true, Ordering::SeqCst);
     let c = setup_controller(b.clone());
@@ -794,7 +794,7 @@ fn queued_cloud_start_preserves_selection_and_rejects_changed_config() {
         c.set_model("q6".into());
         c.set_provider("vast".into()).unwrap();
         // Existing UI policy rejects selection while Start is reserved.
-        assert_eq!(c.state().model, "qwen38-q6");
+        assert_eq!(c.state().model, "qwen4-q4");
         assert_eq!(c.state().provider, "runpod");
         c.submit_start().unwrap().await.unwrap().unwrap();
         c.begin_config_write();

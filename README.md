@@ -1,10 +1,10 @@
 # lobocode
 
-Run **Qwen3.8-27B abliterated** (huihui-ai, Q6_K) on a rented RunPod or Vast GPU from the standalone Mac app. Get an OpenAI-compatible API through a private SSH connection. Local inference is not supported.
+Run **Qwen4-35B-A3B abliterated** (huihui-ai, Unsloth `UD-Q4_K_XL`) on a rented RunPod, Vast or Lium GPU from the standalone Mac app. Get an OpenAI-compatible API through a private SSH connection. Local inference is not supported.
 
 **Mac app 0.2.5:** cloud-only, standalone, Apple Silicon. [Download the DMG](https://github.com/1905/lobocode/releases/download/app-v0.2.5/lobocode.dmg). The optional CLI 0.2.0 (Rust) installs through Homebrew: `brew install 1905/tap/lobo`. Screenshots with performance numbers show sample data, not benchmark results.
 
-The only supported model is `qwen38-q6` (huihui-ai Qwen3.8-27B abliterated, Q6_K). It runs only on a rented RunPod or Vast GPU. The app, the Rust CLI and its configuration form accept no other model and no local run. Each new start resolves the latest public `latest-qwen38-q6` image. The thin image downloads verified weights at boot. Broader telemetry acceptance remains pending.
+The only supported model is `qwen4-q4` (huihui-ai Qwen4-35B-A3B abliterated, Unsloth `UD-Q4_K_XL`: 24.7 GB MoE+MTP weights in VRAM + 11.5 GB Engram table offloaded via mmap/lazy-mode). It runs only on a rented RunPod, Vast or Lium GPU. The app, the Rust CLI and its configuration form accept no other model and no local run. Each new start resolves the latest public `latest-qwen4-q4` image. The thin image downloads verified weights at boot. Broader telemetry acceptance remains pending.
 
 <p align="center">
   <img src="assets/panel_boot.png" width="340" alt="booting: rent, image pull, private connection, GPU check and verified model download">
@@ -13,7 +13,7 @@ The only supported model is `qwen38-q6` (huihui-ai Qwen3.8-27B abliterated, Q6_K
 
 ## TL;DR
 
-- **What:** start a 5090 on RunPod or Vast.ai from the standalone Mac app or optional CLI. The app connects through private SSH at `http://127.0.0.1:8933/v1`. No domain or bucket is required.
+- **What:** start a 5090 on RunPod, Vast.ai or Lium.io from the standalone Mac app or optional CLI. The app connects through private SSH at `http://127.0.0.1:8933/v1`. No domain or bucket is required.
 - **Output speed (qwen38-q6, RTX 5090, image 0.2.5):** 102 tok/s on free prose, 148 on code, 212–242 on answers from a 25k-token document and 504 on code edits. Before speculative decoding it was 50–56 tok/s. See [speculative decoding](docs/speculative-decoding.md).
 - **Historical Qwen3.5 cloud check:** 47,000 uncached input tokens at 2,186.7 prompt tok/s; first content after 24.04 seconds.
 - **Historical Qwen3.5 startup:** the TUI reached Ready in 230.178 seconds. Mac Ready occurred between about 21m11s and 22m30s after the Start capture. The provider still reported downloading at 15 minutes. No transfer-byte progress or cache-hit evidence was captured.
@@ -24,7 +24,7 @@ With the optional CLI (`brew install 1905/tap/lobo`):
 
 ```sh
 lobo config       # configure provider and API keys
-lobo up           # start qwen38-q6 on RunPod or Vast
+lobo up           # start qwen4-q4 on RunPod, Vast or Lium
 lobo status       # inspect the running GPU
 lobo down         # deletes all lobo instances on configured providers
 ```
@@ -51,14 +51,14 @@ make install-mac    # optional: the menu bar app → /Applications/lobocode.app
 
 The source still contains the legacy Go CLI and its `make install` target. Homebrew installs the Rust CLI.
 
-Open **Settings → Cloud**, enter a RunPod or Vast API key, save, and start `qwen38-q6`. An unavailable image fails before rental. Updating the app does not install or replace the optional CLI.
+Open **Settings → Cloud**, enter a RunPod, Vast or Lium API key, save, and start `qwen4-q4`. An unavailable image fails before rental. Updating the app does not install or replace the optional CLI.
 
 ## What you need
 
 **Mac app:** Apple Silicon and macOS 13 or later. Model weights and inference run on the cloud GPU. The app has no local model mode.
 
 **In the cloud:**
-- A **RunPod** or **Vast.ai** API key. One is enough.
+- A **RunPod**, **Vast.ai** or **Lium.io** API key. One is enough.
 - **OpenSSH** on the client computer. macOS includes it; Linux needs the `openssh-client` package.
 
 `lobo config` asks for what your choice needs and writes `~/.config/lobo/config.env`.
@@ -71,7 +71,7 @@ Existing complete domain/token configurations keep their public connection. Sele
 
 The GPU pulls a public Docker image with the agent, inference runtime and SSH server. The agent downloads verified model chunks at startup. No private bucket or developer credential is required.
 
-Every new cloud start looks up the current `latest-qwen38-q6` tag and sends its exact digest to the provider. The app version does not select the image version. If the registry lookup fails, startup fails before renting; it does not reuse an older image.
+Every new cloud start looks up the current `latest-qwen4-q4` tag and sends its exact digest to the provider. The app version does not select the image version. If the registry lookup fails, startup fails before renting; it does not reuse an older image.
 
 ## Use
 
@@ -139,11 +139,11 @@ The optional CLI retains its separate export command: `lobo gen-api-key` writes 
 
 The GPU image contains the agent, inference runtime and SSH server. The only build target is `thin`, which is also the default. Model weights download at startup. Retired Q6/Q8 image packaging and shard loaders are removed.
 
-The model list comes from `crates/lobo-proto/catalog.json`. The catalog contains only `qwen38-q6` (huihui-ai Qwen3.8-27B abliterated, Q6_K). The registry is `ghcr.io/1905/lobocode`; the supported model uses `latest-qwen38-q6`. A different registry must carry `latest-qwen38-q6`; otherwise the start fails with `cannot resolve latest <id> GPU image` before any rental.
+The model list comes from `crates/lobo-proto/catalog.json`. The catalog contains only `qwen4-q4` (huihui-ai Qwen4-35B-A3B abliterated, Unsloth `UD-Q4_K_XL`). The default image is `ghcr.io/1905/lobocode:latest-qwen4-q4`. To test another build, set `LOBO_IMAGE` (Settings → Defaults → pod image) to `ghcr.io/<owner>/<name>:<tag>` or `ghcr.io/<owner>/<name>@sha256:<digest>`; an empty value restores the default. A tag that the registry does not resolve fails the start with `cannot resolve GPU image <image>` before any rental. An old `LOBO_IMAGE_REPO=<owner>/<name>` still selects `ghcr.io/<owner>/<name>:latest-qwen4-q4`; the next save from Settings replaces it with `LOBO_IMAGE`.
 
-The app resolves the selected tag again before each new start. The provider receives `ghcr.io/<LOBO_IMAGE_REPO>@sha256:<digest>`, by default `ghcr.io/1905/lobocode@sha256:<digest>`. It may reuse identical layers, but cannot substitute an older image digest.
+The app resolves the tag again before each new start. The provider receives `ghcr.io/<owner>/<name>@sha256:<digest>`, by default `ghcr.io/1905/lobocode@sha256:<digest>`. It may reuse identical layers, but cannot substitute an older image digest. A digest reference is passed through without a registry request.
 
-`qwen38-q6` runs from a thin image (Dockerfile target `thin`) without weights and downloads its 22,430,999,840-byte GGUF as 84 content-addressed 256 MiB chunks from `{LOBO_MODEL_BASE_URL}/models/{sha256}/{nnn}`, by default `https://models.stealthcopilot.io`. A project contributor operates that CDN. If the CDN fails or is too slow, the agent downloads the same byte ranges from the original file on Hugging Face (`https://huggingface.co/<repo>/resolve/main/<file>`). The agent verifies the SHA-256 of every chunk from either source against the table pinned in the catalog. That table was checked against the complete Hugging Face file on October 26, 2026. It starts 4 parallel streams, adds 4 per 5 s window while aggregate throughput rises by at least 10 %, and stops at the cap from the control plane (default 32). A stream that is far slower than the rest restarts once per chunk. The hidden `--conns` option overrides the cap; values below 2 are rejected. The slow-host check (`LOBO_MIN_MBPS`) uses the rate over the last 5 s before the 20 s check. No user needs a token to download.
+`qwen4-q4` runs from a thin image (Dockerfile target `thin`) without weights and downloads its two GGUF shards (24.72 GB MoE+MTP shard in VRAM + 11.52 GB Engram shard offloaded to CPU/SSD via `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`, 36.24 GB total). When per-chunk hashes are pinned in the catalog, the agent downloads 256 MiB chunks from `{LOBO_MODEL_BASE_URL}/models/{sha256}/{nnn}` with Hugging Face byte-range fallback; otherwise it downloads parallel byte ranges directly from Hugging Face (`https://huggingface.co/<repo>/resolve/main/<file>`) and verifies the complete SHA-256 of each shard against the catalog. It starts 4 parallel streams, adds 4 per 5 s window while aggregate throughput rises by at least 10 %, and stops at the cap from the control plane (default 32). A stream that is far slower than the rest restarts once per chunk. The hidden `--conns` option overrides the cap; values below 2 are rejected. The slow-host check (`LOBO_MIN_MBPS`) uses the rate over the last 5 s before the 20 s check. No user needs a token to download.
 
 Chunk publication uses the hidden command `lobo publish-model <ID> --file <PATH>` on the authorized Linux build host with the owner's R2 credentials. Pin the resulting hashes in `crates/lobo-proto/catalog.json`. Before publishing a thin image, check that all chunks are available and verify the first and last chunk hashes. Build Dockerfile target `thin`, smoke-test its agent and SSH runtime, then promote its verified digest to `latest-<id>`. Never promote a thin image to the legacy `latest-q6` or `latest-q8` tags. The `qwen38-q6` chunks were published by the contributor; this repository holds no R2 secrets for them.
 
@@ -157,38 +157,40 @@ The agent starts `llama-server` with speculative decoding: the MTP head of the G
 
 Normal starts ignore old `LOBO_POD_IMAGE`, bucket and model-source settings. The obsolete `--release`, `--source` and debug `--ssh` options return an error before rental.
 
-The image pull transfers the runtime, then the agent downloads 22.4 GB of model chunks. The default startup limit is 40 minutes. A host that cannot start the container within 30 minutes is removed; this covers the image pull. The chunk download runs after the container starts and falls under the 40-minute limit. Cancellation also removes the owned instance.
+The image pull transfers the runtime, then the agent downloads 36.2 GB of model shards. The default startup limit is 40 minutes. A host that cannot start the container within 30 minutes is removed; this covers the image pull. The model download runs after the container starts and falls under the 40-minute limit. Cancellation also removes the owned instance.
 
 A new GPU host may need to download every image layer and model chunk. Cached layers or chunks are not guaranteed.
 
 ## Config reference
 
-The table describes the Rust app and CLI configuration. Starts use only RunPod or Vast and only `qwen38-q6`. CLI 0.2.0 and later read the same configuration as the app. The legacy Go CLI 0.1.0 accepts only `q6` and `q8` for `LOBO_MODEL`.
+The table describes the Rust app and CLI configuration. Starts use only RunPod, Vast or Lium and only `qwen4-q4`. CLI 0.2.0 and later read the same configuration as the app. The legacy Go CLI 0.1.0 accepts only `q6` and `q8` for `LOBO_MODEL`.
 
 `~/.config/lobo/config.env`, plain `KEY=value`, mode 600. Only this file is read. The shell environment is never used. A flag beats the file, and the file beats the built-in default.
 
 | Key | Flag | Default |
 |---|---|---|
-| `LOBO_PROVIDER` (runpod, vast) | `--provider` | runpod |
+| `LOBO_PROVIDER` (runpod, vast, lium) | `--provider` | runpod |
 | `LOBO_CONNECTION` (ssh only; a saved `cloudflare` is ignored and rewritten on save) | | ssh |
 | `LOBO_CLOUD_PORT` (control API on port + 1) | | 8933 |
-| `LOBO_MODEL` (qwen38-q6 only; saved q6/q8 values migrate on load and save) | | qwen38-q6 |
+| `LOBO_MODEL` (qwen4-q4 only; saved q6/q8/qwen38-q6 values migrate on load and save) | | qwen4-q4 |
 | `LOBO_MODEL_BASE_URL` (base URL of the model chunks; https only, trailing slash ignored; shown unmasked by `lobo config show`) | | `https://models.stealthcopilot.io` |
-| `LOBO_IMAGE_REPO` (GHCR repository with the `latest-qwen38-q6` image) | | 1905/lobocode |
+| `LOBO_IMAGE` (GHCR image, `ghcr.io/<owner>/<name>:<tag>` or `@sha256:<digest>`; replaces `LOBO_IMAGE_REPO`) | `--image` (CLI, passed as is) | `ghcr.io/1905/lobocode:latest-qwen4-q4` |
 | `LOBO_CTX` | `--ctx` | 65536 |
 | `LOBO_IDLE_MIN` | `--idle-min` | 30 |
 | `LOBO_MAX_HOURS` | `--max-life` | 12 |
 | `LOBO_CLOUD` (secure: datacenter first, community fallback; community: community hosts only) | `--cloud` | secure |
-| `LOBO_MIN_MBPS` (minimum advertised Vast host speed, MB/s; also the agent's measured-rate gate during the chunk download: rate over the last ~5 s before the 20 s check, a slower host is replaced) | `--min-mbps` | 100 |
+| `LOBO_MIN_MBPS` (minimum advertised Vast/Lium host speed, MB/s; also the agent's measured-rate gate during model download: rate over the last ~5 s before the 20 s check, a slower host is replaced) | `--min-mbps` | 100 |
 | `LOBO_VAST_MAX_DPH` | | 1.20 |
+| `LOBO_LIUM_MAX_DPH` | | 1.20 |
 
-The app and CLI connect only through private SSH. They select RunPod hosts with public TCP mappings and Vast hosts with direct ports. The Cloudflare tunnel connection is removed: `LOBO_DOMAIN` and `CF_TUNNEL_TOKEN` are ignored, and the token is never sent to a pod. The values stay in an existing file until you delete them.
+The app and CLI connect only through private SSH. They select RunPod hosts with public TCP mappings, Vast hosts with direct ports, and Lium executors with mapped SSH ports. The Cloudflare tunnel connection is removed: `LOBO_DOMAIN` and `CF_TUNNEL_TOKEN` are ignored, and the token is never sent to a pod. The values stay in an existing file until you delete them.
 
 ## Safety
 
-- **Idle kill:** 30 min without requests. **Hard expiry:** fixed at create time, 12 h by default.
-- The pod deletes itself with a pod-scoped key that the provider injects. Your account keys stay on the laptop.
-- Failed starts are replaced automatically: container never started, broken CUDA, unavailable VRAM, slow download, an agent error or a pod that disappeared. At most 10 attempts, within the startup limit.
+- **Idle kill:** 30 min without requests on RunPod and Vast. **Hard expiry:** fixed at create time, 12 h by default.
+- On RunPod and Vast, the pod deletes itself with a pod-scoped key that the provider injects. On Lium, no delete credential enters the pod: server-side `termination_hours` enforces the hard lifetime, and earlier shutdown requires `Stop` in the app or `lobo down`. Your account keys stay on the laptop.
+- Failed starts are replaced automatically: container never started, broken CUDA, unavailable VRAM, slow download, a GPU that another workload keeps above 50 % for 35 s while the weights download, an agent error or a pod that disappeared. At most 10 attempts, within the startup limit.
+- On Vast, a machine that did not reach Ready (a failed or cancelled start) is not rented again until the app restarts, even through another offer on the same machine. A machine that reached Ready stays available. The start log names each skipped offer and its machine. The CLI keeps this list for one `lobo up`.
 
 ## Development
 
@@ -206,7 +208,7 @@ Use the development Mac for source edits and orchestration. Run Linux builds and
 
 Image builds no longer download or package retired model weights. Build the image on the Linux AMD64 build host and verify its runtime before publication.
 
-App releases use an `app-vX.Y.Z` tag at the exact tested `master` commit. Run workspace tests on Feesh and app tests plus native fresh/legacy setup smoke on Air. Check anonymous access to `latest-qwen38-q6` before publishing the DMG, checksums and source receipt. Build the standalone DMG on Air with `make dmg`; do not bundle or replace the optional CLI.
+App releases use an `app-vX.Y.Z` tag at the exact tested `master` commit. Run workspace tests on Feesh and app tests plus native fresh/legacy setup smoke on Air. Check anonymous access to `latest-qwen4-q4` before publishing the DMG, checksums and source receipt. Build the standalone DMG on Air with `make dmg`; do not bundle or replace the optional CLI.
 
 CLI releases require separate authorization. A CLI release uses a `vX.Y.Z` tag. Build the two macOS archives on Air and the two static Linux musl archives on Feesh (`cargo zigbuild`). Publish them with `checksums.txt`, then update `lobo.rb` in `1905/homebrew-tap`. GitHub Actions and goreleaser publishing are not used. Image publication is separate from normal app startup. End users always resolve the current public image at each new start.
 

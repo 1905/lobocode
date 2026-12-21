@@ -468,7 +468,10 @@ impl Store {
         }
     }
     pub fn set_provider(&mut self, p: String) {
-        if !self.up_running && !self.stop_running && matches!(p.as_str(), "runpod" | "vast") {
+        if !self.up_running
+            && !self.stop_running
+            && matches!(p.as_str(), "runpod" | "vast" | "lium")
+        {
             self.state.provider = p;
             self.selection_generation = self.selection_generation.wrapping_add(1);
         }
@@ -523,7 +526,7 @@ impl Store {
         self.operation_launched = true;
     }
     pub fn set_runtime(&mut self, target: Option<lobo_core::control::RuntimeTarget>) {
-        let target = target.filter(|t| matches!(t.provider.as_str(), "runpod" | "vast"));
+        let target = target.filter(|t| matches!(t.provider.as_str(), "runpod" | "vast" | "lium"));
         if self.runtime != target {
             let identity = |r: &lobo_core::control::RuntimeTarget| {
                 (r.provider.clone(), r.instance_id.clone(), r.boot_id.clone())

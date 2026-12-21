@@ -43,7 +43,16 @@ fn load_laptop_full() {
     assert_eq!(l.domain, "lobo.x.cc");
     l.require_r2().unwrap();
     l.require_cloud().unwrap();
-    assert_eq!(l.secret_values().len(), 6);
+    assert_eq!(l.secret_values().len(), 7);
+}
+#[test]
+fn load_laptop_lium_only() {
+    let l = load("LOBO_API_KEY=sk\nLIUM_API_KEY=lk\nLOBO_LIUM_MAX_DPH=0.80\n").unwrap();
+    assert_eq!(l.lium_api_key, "lk");
+    assert_eq!(l.providers(), ["lium"]);
+    assert_eq!(l.default_provider(), "lium");
+    assert_eq!(l.defaults().unwrap().lium_max_dph, 0.80);
+    l.require_cloud().unwrap();
 }
 #[test]
 fn load_laptop_vast_only() {
@@ -72,7 +81,7 @@ fn load_laptop_legacy_local_only_requires_cloud_credentials() {
     let l = load("LOBO_API_KEY=sk-x\nLOBO_PROVIDER=local\n").unwrap();
     assert_eq!(l.provider, "runpod");
     let e = l.require_cloud().unwrap_err().to_string();
-    assert!(e.contains("RUNPOD_API_KEY or VASTAI_API_KEY"));
+    assert!(e.contains("RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY"));
     assert!(load("LOBO_API_KEY=sk-x\nLOBO_WEIGHTS_DIR=/w\n").is_ok());
 }
 #[test]
@@ -86,7 +95,7 @@ fn require_cloud() {
     let mut l = Laptop::default();
     assert_eq!(
         l.require_cloud().unwrap_err().to_string(),
-        "config: set RUNPOD_API_KEY or VASTAI_API_KEY"
+        "config: set RUNPOD_API_KEY, VASTAI_API_KEY or LIUM_API_KEY"
     );
     l.cf_tunnel_token = "t".into();
     l.domain = "d".into();
@@ -160,19 +169,66 @@ fn defaults_accept_every_catalog_id() {
     let l = Laptop::from_values(&[("LOBO_MODEL".into(), "q4".into())].into());
     assert_eq!(
         defaults_partial(&l).1["LOBO_MODEL"],
-        "want qwen38-q6, got \"q4\""
+        "want qwen4-q4, got \"q4\""
     );
 }
 #[test]
-fn image_repo_defaults_to_upstream_and_normalizes_input() {
-    assert_eq!(Laptop::default().image_repo(), "1905/lobocode");
+fn image_defaults_to_upstream_and_derives_legacy_repository() {
+    assert_eq!(
+        Laptop::default().image(),
+        "ghcr.io/1905/lobocode:latest-qwen4-q4"
+    );
     for v in [
         "SandQuattro/lobocode",
         "ghcr.io/SandQuattro/lobocode/",
         " sandquattro/lobocode ",
     ] {
         let l = Laptop::from_values(&[("LOBO_IMAGE_REPO".into(), v.into())].into());
-        assert_eq!(l.image_repo(), "sandquattro/lobocode", "{v:?}");
+        assert_eq!(
+            l.image(),
+            "ghcr.io/sandquattro/lobocode:latest-qwen4-q4",
+            "{v:?}"
+        );
+    }
+    let l = Laptop::from_values(
+        &[
+            ("LOBO_IMAGE_REPO".into(), "sandquattro/lobocode".into()),
+            (
+                "LOBO_IMAGE".into(),
+                " ghcr.io/sandquattro/lobocode:test-q5 ".into(),
+            ),
+        ]
+        .into(),
+    );
+    assert_eq!(l.image(), "ghcr.io/sandquattro/lobocode:test-q5");
+}
+#[test]
+fn image_rejects_malformed_values() {
+    for v in [
+        "docker.io/sandquattro/lobocode:test",
+        "sandquattro/lobocode:test",
+        "ghcr.io/sandquattro/lobocode",
+    ] {
+        let l = Laptop {
+            image: v.into(),
+            ..Default::default()
+        };
+        let (_, bad) = defaults_partial(&l);
+        let msg = bad
+            .get("LOBO_IMAGE")
+            .unwrap_or_else(|| panic!("{v}: accepted"));
+        assert!(msg.starts_with("want ghcr.io/"), "{v}: {msg}");
+    }
+    for v in [
+        "ghcr.io/sandquattro/lobocode:test-q5",
+        &format!("ghcr.io/sandquattro/lobocode@sha256:{}", "c".repeat(64)),
+        "",
+    ] {
+        let l = Laptop {
+            image: v.into(),
+            ..Default::default()
+        };
+        assert!(!defaults_partial(&l).1.contains_key("LOBO_IMAGE"), "{v}");
     }
 }
 #[test]
@@ -212,7 +268,7 @@ fn model_base_url_default_override_and_validation() {
 fn defaults_parse_and_reject() {
     let l = Laptop {
         provider: "vast".into(),
-        model: "qwen38-q6".into(),
+        model: "qwen4-q4".into(),
         cloud: "community".into(),
         ctx: "32768".into(),
         min_mbps: "200".into(),
@@ -223,7 +279,7 @@ fn defaults_parse_and_reject() {
         l.defaults().unwrap(),
         Defaults {
             provider: "vast".into(),
-            model: "qwen38-q6".into(),
+            model: "qwen4-q4".into(),
             cloud: "community".into(),
             ctx: 32768,
             min_mbps: 200,
@@ -265,11 +321,11 @@ fn defaults_cloud_port() {
 #[test]
 fn defaults_partial_keeps_good_fields() {
     let (d, bad) = defaults_partial(&Laptop {
-        model: "qwen38-q6".into(),
+        model: "qwen4-q4".into(),
         ctx: "100".into(),
         ..Default::default()
     });
-    assert_eq!(d.model, "qwen38-q6");
+    assert_eq!(d.model, "qwen4-q4");
     assert_eq!(d.ctx, 0);
     assert_eq!(bad.keys().collect::<Vec<_>>(), ["LOBO_CTX"]);
 }
@@ -326,7 +382,7 @@ fn loose_mode_bits() {
 fn image_repo_rejects_malformed_values() {
     for v in [
         "https://ghcr.io/sandquattro/lobocode",
-        "sandquattro/lobocode:latest-qwen38-q6",
+        "sandquattro/lobocode:latest-qwen4-q4",
         "ghcr.io/",
         "lobocode",
     ] {
@@ -354,7 +410,7 @@ fn image_repo_rejects_malformed_values() {
 
 #[test]
 fn saved_retired_selections_migrate_without_rewriting_config_or_user_files() {
-    for model in ["q6", "q8"] {
+    for model in ["q6", "q8", "qwen38-q6"] {
         for (keys, provider) in [
             ("RUNPOD_API_KEY=rp\n", "runpod"),
             ("VASTAI_API_KEY=vk\n", "vast"),
@@ -385,7 +441,7 @@ fn saved_retired_selections_migrate_without_rewriting_config_or_user_files() {
 
 #[test]
 fn defaults_migrate_legacy_in_memory_selections() {
-    for model in ["q6", "q8"] {
+    for model in ["q6", "q8", "qwen38-q6"] {
         let l = Laptop {
             model: model.into(),
             provider: "local".into(),

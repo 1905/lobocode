@@ -8,12 +8,23 @@ use tokio_util::sync::CancellationToken;
 pub trait PodApi: Send + Sync {
     async fn terminate(&self) -> Result<()>;
     async fn gone(&self) -> Result<bool>;
+    fn self_deletes(&self) -> bool {
+        true
+    }
 }
 pub struct RetryKiller {
     pub api: Arc<dyn PodApi>,
 }
 impl RetryKiller {
     pub async fn kill_self(&self, cancel: CancellationToken) -> Result<()> {
+        if !self.api.self_deletes() {
+            let _ = self.api.terminate().await;
+            tracing::warn!(
+                service = "lobo-agent",
+                "provider does not support in-pod self-deletion; stopping agent only (pod stays billed until client stops it or server expiry elapses)"
+            );
+            return Ok(());
+        }
         let mut backoff = Duration::from_secs(2);
         for attempt in 1.. {
             let result = tokio::select! {
@@ -161,6 +172,26 @@ impl PodApi for VastSelf {
         Ok(data["instances"].is_null())
     }
 }
+/// Lium does not inject a pod-scoped delete credential into containers and
+/// account keys never enter the pod. Hard lifetime is enforced server-side via
+/// `termination_hours`, and the client must delete the pod to stop billing.
+pub struct LiumSelf;
+#[async_trait]
+impl PodApi for LiumSelf {
+    async fn terminate(&self) -> Result<()> {
+        tracing::warn!(
+            service = "lobo-agent",
+            "lium has no in-pod delete credential; stopping agent only (server termination_hours remains active until client deletes pod)"
+        );
+        Ok(())
+    }
+    async fn gone(&self) -> Result<bool> {
+        Ok(false)
+    }
+    fn self_deletes(&self) -> bool {
+        false
+    }
+}
 pub fn self_api(
     provider: &str,
     rp_id: &str,
@@ -168,7 +199,9 @@ pub fn self_api(
     vast_id: &str,
     vast_key: &str,
 ) -> Option<Arc<dyn PodApi>> {
-    if provider == "vast" {
+    if provider == "lium" {
+        Some(Arc::new(LiumSelf))
+    } else if provider == "vast" {
         if vast_id.is_empty() || vast_key.is_empty() {
             None
         } else {
@@ -355,6 +388,7 @@ mod tests {
         assert!(self_api("vast", "p", "k", "", "").is_none());
         assert!(self_api("vast", "", "", "1", "v").is_some());
         assert!(self_api("vast", "", "", "bad", "v").is_none());
+        assert!(self_api("lium", "", "", "", "").is_some());
         let clean = crate::process::CleanEnv::filter(
             [
                 ("RUNPOD_API_KEY", "k"),

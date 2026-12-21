@@ -9,7 +9,7 @@ pub enum Error {
     NoCapacity(String),
     #[error("provider: instance not found")]
     NotFound,
-    #[error("vast: account has no credit (top up at https://cloud.vast.ai/billing/)")]
+    #[error("provider: account has no credit")]
     NoCredit,
     #[error("vast: offer rejected: {0}")]
     Rejected(String),
