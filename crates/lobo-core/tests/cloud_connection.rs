@@ -279,7 +279,32 @@ async fn detached_ssh_streaming_reconnect_and_failures() {
         nix::sys::signal::Signal::SIGKILL,
     )
     .unwrap();
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(out) = tokio::process::Command::new("ssh")
+            .current_dir(&manager.root)
+            .args([
+                "-F",
+                "/dev/null",
+                "-S",
+                "ssh.sock",
+                "-O",
+                "check",
+                "lobo-owned",
+            ])
+            .output()
+            .await
+            && out.status.success()
+            && String::from_utf8_lossy(&out.stderr) != killed
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "replacement SSH master did not appear after SIGKILL"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     wait_http(&base).await;
     assert_ne!(killed, master(&manager.root).await);
     eprintln!(

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{CreateOpts, Instance, POD_NAME, Provider, on_domain};
-use crate::{Error, Result, bootstrap, http};
+use crate::{Error, Result, bootstrap};
 
 pub const DEFAULT_BASE_URL: &str = "https://lium.io/api";
 pub const GPU_TYPE: &str = "NVIDIA GeForce RTX 5090";
@@ -145,15 +145,55 @@ pub struct Client {
 
 struct RequestFailure {
     status: u16,
+    code: Option<String>,
     error: Error,
 }
 impl RequestFailure {
     fn transport(status: u16, e: reqwest::Error) -> Self {
         Self {
             status,
+            code: None,
             error: e.into(),
         }
     }
+}
+
+fn error_code(bytes: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    v.get("error")
+        .and_then(|e| e.get("code"))
+        .or_else(|| v.get("code"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn scrub_detail(bytes: &[u8], body: Option<&Value>, api_key: &str) -> String {
+    let mut detail = String::from_utf8_lossy(bytes).trim().to_owned();
+    if !api_key.is_empty() {
+        detail = detail.replace(api_key, "[redacted api key]");
+    }
+    if let Some(env) = body.and_then(|b| b.get("environment")) {
+        for (field, marker) in [
+            ("LOBO_CONNECTION_HOST_KEY", "[redacted host key]"),
+            ("LOBO_API_KEY", "[redacted lobo key]"),
+        ] {
+            if let Some(secret) = env.get(field).and_then(Value::as_str)
+                && !secret.is_empty()
+            {
+                detail = detail.replace(secret, marker);
+            }
+        }
+    }
+    if detail.chars().count() > 300 {
+        let cut = detail
+            .char_indices()
+            .nth(300)
+            .map_or(detail.len(), |(idx, _)| idx);
+        detail.truncate(cut);
+        detail.push_str("...");
+    }
+    detail
 }
 
 impl Client {
@@ -161,10 +201,15 @@ impl Client {
         Self::with_base(key, DEFAULT_BASE_URL)
     }
     pub fn with_base(key: &str, base: &str) -> Self {
+        let hc = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("lium http client");
         Self {
             base_url: base.trim_end_matches('/').into(),
             key: key.into(),
-            hc: http::client(Duration::from_secs(30)),
+            hc,
         }
     }
     async fn request(
@@ -194,25 +239,23 @@ impl Client {
             .bytes()
             .await
             .map_err(|e| RequestFailure::transport(status, e))?;
-        let host_key = body
-            .and_then(|b| b["environment"]["LOBO_CONNECTION_HOST_KEY"].as_str())
-            .unwrap_or_default();
-        let detail = String::from_utf8_lossy(&bytes).trim().to_owned();
-        let detail = if host_key.is_empty() {
-            detail
-        } else {
-            detail.replace(host_key, "[redacted host key]")
-        };
+        let code = error_code(&bytes);
+        let detail = scrub_detail(&bytes, body, &self.key);
         let error = match status {
             404 => Error::NotFound,
+            402 => Error::NoCredit,
+            403 if code.as_deref() == Some("insufficient_balance") => Error::NoCredit,
             401 | 403 => Error::Api(format!(
                 "lium {method} {path}: HTTP {status} (check LIUM_API_KEY)"
             )),
-            402 => Error::NoCredit,
             300.. => Error::Api(format!("lium {method} {path}: HTTP {status}: {detail}")),
             _ => return Ok(bytes.to_vec()),
         };
-        Err(RequestFailure { status, error })
+        Err(RequestFailure {
+            status,
+            code,
+            error,
+        })
     }
     async fn json<T: serde::de::DeserializeOwned>(
         &self,
@@ -242,7 +285,9 @@ impl Client {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| Error::Api(format!("lium POST /templates: missing template id in {v}")))
+            .ok_or_else(|| {
+                Error::Api("lium POST /templates: missing template id in response".into())
+            })
     }
     pub async fn delete_template(&self, id: &str) -> Result<()> {
         match self
@@ -260,6 +305,12 @@ impl Client {
         body: &Value,
         idempotency_key: &str,
     ) -> Result<Option<String>> {
+        if !valid_id(executor_id) {
+            return Err(Error::Rejected(format!(
+                "invalid executor id {:?}",
+                short_id(executor_id)
+            )));
+        }
         let path = format!("/executors/{executor_id}/rent");
         let bytes = match self
             .request(Method::POST, &path, Some(body), Some(idempotency_key))
@@ -267,7 +318,22 @@ impl Client {
         {
             Ok(bytes) => bytes,
             Err(e) if matches!(e.error, Error::NoCredit) => return Err(Error::NoCredit),
-            Err(e) if matches!(e.status, 400 | 409 | 422) => {
+            Err(e)
+                if matches!(
+                    (e.status, e.code.as_deref()),
+                    (
+                        409,
+                        Some("idempotency_outcome_unknown" | "idempotency_in_progress")
+                    ) | (400, Some("own_rent_in_progress"))
+                ) =>
+            {
+                // Uncertain outcome: caller must reconcile instead of renting another executor.
+                return Err(e.error);
+            }
+            Err(e) if e.status == 422 => {
+                return Err(Error::CreateRejected(e.error.to_string()));
+            }
+            Err(e) if matches!(e.status, 400 | 404 | 409) => {
                 return Err(Error::Rejected(e.error.to_string()));
             }
             Err(e) => return Err(e.error),
@@ -289,9 +355,9 @@ impl Client {
     pub async fn get(&self, id: &str) -> Result<Pod> {
         self.json(Method::GET, &format!("/pods/{id}"), None).await
     }
-    pub async fn delete(&self, id: &str) -> Result<()> {
+    pub async fn delete_with_name(&self, id: &str, expected_name: &str) -> Result<()> {
         let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("expected_name", POD_NAME)
+            .append_pair("expected_name", expected_name)
             .finish();
         match self
             .request(Method::DELETE, &format!("/pods/{id}?{query}"), None, None)
@@ -301,6 +367,9 @@ impl Client {
             Err(e) if e.error.is_not_found() => Ok(()),
             Err(e) => Err(e.error),
         }
+    }
+    pub async fn delete(&self, id: &str) -> Result<()> {
+        self.delete_with_name(id, POD_NAME).await
     }
 }
 
@@ -356,6 +425,23 @@ pub fn split_image(image: &str) -> (&str, &str, Option<&str>) {
     }
 }
 
+pub fn pod_name_for_boot(boot_id: &str) -> String {
+    let suffix = short_id(boot_id);
+    if suffix.is_empty() {
+        POD_NAME.to_owned()
+    } else {
+        format!("{POD_NAME}-{suffix}")
+    }
+}
+
+pub fn is_lobo_pod_name(name: &str) -> bool {
+    name == POD_NAME
+        || name
+            .strip_prefix(POD_NAME)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|suffix| !suffix.is_empty())
+}
+
 pub fn template_body(o: &CreateOpts) -> Value {
     let (docker_image, docker_image_digest, docker_image_tag) = split_image(&o.image);
     let env = bootstrap::env(o, "lium");
@@ -364,12 +450,7 @@ pub fn template_body(o: &CreateOpts) -> Value {
     } else {
         vec![22]
     };
-    let suffix = &o.boot_id[..o.boot_id.len().min(8)];
-    let name = if suffix.is_empty() {
-        POD_NAME.to_owned()
-    } else {
-        format!("{POD_NAME}-{suffix}")
-    };
+    let name = pod_name_for_boot(&o.boot_id);
     json!({
         "name": name,
         "docker_image": docker_image,
@@ -405,7 +486,7 @@ pub fn rent_body(
         o.ssh_pub_key.as_str()
     };
     json!({
-        "pod_name": POD_NAME,
+        "pod_name": pod_name_for_boot(&o.boot_id),
         "template_id": template_id,
         "gpu_count": 1,
         "user_public_key": public_key,
@@ -426,6 +507,7 @@ pub struct LiumProvider {
     pub unready: UnreadyExecutors,
     tried: Mutex<HashSet<String>>,
     executors: Mutex<HashMap<String, String>>,
+    pod_names: Mutex<HashMap<String, String>>,
 }
 
 impl LiumProvider {
@@ -438,9 +520,10 @@ impl LiumProvider {
             unready: UnreadyExecutors::default(),
             tried: Mutex::new(HashSet::new()),
             executors: Mutex::new(HashMap::new()),
+            pod_names: Mutex::new(HashMap::new()),
         }
     }
-    fn rented(&self, pod_id: &str, executor_id: &str) {
+    fn rented(&self, pod_id: &str, executor_id: &str, pod_name: &str) {
         if !executor_id.is_empty() {
             self.unready.lock().unwrap().insert(executor_id.into());
             self.executors
@@ -448,16 +531,44 @@ impl LiumProvider {
                 .unwrap()
                 .insert(pod_id.into(), executor_id.into());
         }
+        if !pod_name.is_empty() {
+            self.pod_names
+                .lock()
+                .unwrap()
+                .insert(pod_id.into(), pod_name.into());
+        }
     }
-    async fn adopt(&self, before: &HashSet<String>) -> Option<Instance> {
+    async fn cleanup_template(&self, template_id: &str, note: &(dyn Fn(String) + Sync)) {
+        if let Err(e) = self.client.delete_template(template_id).await {
+            note(format!(
+                "lium: failed to delete unused template {}: {e}",
+                short_id(template_id)
+            ));
+        }
+    }
+    async fn adopt(
+        &self,
+        before: &HashSet<String>,
+        expected_pod_name: &str,
+        executor_id: &str,
+    ) -> Option<Instance> {
         for n in 0..3 {
             if n > 0 {
                 tokio::time::sleep(self.adopt_wait).await;
             }
-            if let Ok(instances) = self.list().await
-                && let Some(i) = instances.into_iter().find(|i| !before.contains(&i.id))
-            {
-                return Some(i);
+            if let Ok(pods) = self.client.list().await {
+                let mut matches: Vec<Pod> = pods
+                    .into_iter()
+                    .filter(|p| {
+                        let exec_matches = p.executor_id == executor_id
+                            || p.executor.as_ref().is_some_and(|e| e.id == executor_id);
+                        !before.contains(&p.id) && p.pod_name == expected_pod_name && exec_matches
+                    })
+                    .collect();
+                if matches.len() == 1 {
+                    let pod = matches.pop().unwrap();
+                    return Some(on_domain(to_instance(pod), &self.domain));
+                }
             }
         }
         None
@@ -494,16 +605,25 @@ impl Provider for LiumProvider {
         .into_iter()
         .map(|i| i.id)
         .collect();
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let tmpl_body = template_body(o);
-        let template_id = tokio::select! { biased;
-            _ = cancel.cancelled() => return Err(Error::Cancelled),
-            id = self.client.create_template(&tmpl_body) => id?,
-        };
+        // Do not drop an in-flight template POST on cancellation: it holds pod secrets.
+        let template_id = self.client.create_template(&tmpl_body).await?;
+        if cancel.is_cancelled() {
+            self.cleanup_template(&template_id, note).await;
+            return Err(Error::Cancelled);
+        }
+        let expected_pod_name = pod_name_for_boot(&o.boot_id);
         let mut skipped = 0;
         for exec in executors {
             if cancel.is_cancelled() {
-                let _ = self.client.delete_template(&template_id).await;
+                self.cleanup_template(&template_id, note).await;
                 return Err(Error::Cancelled);
+            }
+            if !valid_id(&exec.id) {
+                continue;
             }
             if self.unready.lock().unwrap().contains(&exec.id) {
                 skipped += 1;
@@ -525,10 +645,10 @@ impl Provider for LiumProvider {
                 exec.geo()
             );
             let body = rent_body(o, &template_id, price, Utc::now());
-            let idem_key = format!("lobo-{}-{}", o.boot_id, short_id(&exec.id));
+            let idem_key = format!("lobo-{}-{}", o.boot_id, exec.id);
             match self.client.rent(&exec.id, &body, &idem_key).await {
                 Ok(Some(pod_id)) => {
-                    self.rented(&pod_id, &exec.id);
+                    self.rented(&pod_id, &exec.id, &expected_pod_name);
                     return Ok(on_domain(
                         Instance {
                             provider: "lium".into(),
@@ -544,9 +664,9 @@ impl Provider for LiumProvider {
                     ));
                 }
                 Ok(None) => {
-                    if let Some(mut i) = self.adopt(&before).await {
+                    if let Some(mut i) = self.adopt(&before, &expected_pod_name, &exec.id).await {
                         i.detail = detail;
-                        self.rented(&i.id, &exec.id);
+                        self.rented(&i.id, &exec.id, &expected_pod_name);
                         return Ok(i);
                     }
                     return Err(Error::UnresolvedCreate {
@@ -559,16 +679,20 @@ impl Provider for LiumProvider {
                     });
                 }
                 Err(Error::NoCredit) => {
-                    let _ = self.client.delete_template(&template_id).await;
+                    self.cleanup_template(&template_id, note).await;
                     return Err(Error::NoCredit);
+                }
+                Err(e @ Error::CreateRejected(_)) => {
+                    self.cleanup_template(&template_id, note).await;
+                    return Err(e);
                 }
                 Err(e @ Error::Rejected(_)) => {
                     note(format!("executor {} unavailable: {e}", short_id(&exec.id)));
                 }
                 Err(e) => {
-                    if let Some(mut i) = self.adopt(&before).await {
+                    if let Some(mut i) = self.adopt(&before, &expected_pod_name, &exec.id).await {
                         i.detail = detail;
-                        self.rented(&i.id, &exec.id);
+                        self.rented(&i.id, &exec.id, &expected_pod_name);
                         return Ok(i);
                     }
                     return Err(Error::UnresolvedCreate {
@@ -582,7 +706,7 @@ impl Provider for LiumProvider {
                 }
             }
         }
-        let _ = self.client.delete_template(&template_id).await;
+        self.cleanup_template(&template_id, note).await;
         let skipped = if skipped > 0 {
             format!(
                 "; {skipped} executors skipped: they did not reach Ready earlier in this session"
@@ -595,23 +719,52 @@ impl Provider for LiumProvider {
         )))
     }
     async fn list(&self) -> Result<Vec<Instance>> {
-        Ok(self
-            .client
-            .list()
-            .await?
-            .into_iter()
-            .filter(|p| p.pod_name == POD_NAME)
-            .map(|p| on_domain(to_instance(p), &self.domain))
-            .collect())
+        let pods = self.client.list().await?;
+        let mut names = self.pod_names.lock().unwrap();
+        let mut out = Vec::new();
+        for p in pods {
+            if is_lobo_pod_name(&p.pod_name) {
+                names.insert(p.id.clone(), p.pod_name.clone());
+                out.push(on_domain(to_instance(p), &self.domain));
+            }
+        }
+        Ok(out)
     }
     async fn get(&self, id: &str) -> Result<Instance> {
-        Ok(on_domain(
-            to_instance(self.client.get(id).await?),
-            &self.domain,
-        ))
+        let p = self.client.get(id).await?;
+        if is_lobo_pod_name(&p.pod_name) {
+            self.pod_names
+                .lock()
+                .unwrap()
+                .insert(p.id.clone(), p.pod_name.clone());
+        }
+        Ok(on_domain(to_instance(p), &self.domain))
     }
     async fn delete(&self, id: &str) -> Result<()> {
-        self.client.delete(id).await
+        let cached = self.pod_names.lock().unwrap().get(id).cloned();
+        let expected = match cached {
+            Some(name) => name,
+            None => match self.client.get(id).await {
+                Ok(pod) if is_lobo_pod_name(&pod.pod_name) => pod.pod_name,
+                Ok(pod) => {
+                    return Err(Error::Other(format!(
+                        "lium: refusing to delete pod {id} with non-lobo name {:?}",
+                        pod.pod_name
+                    )));
+                }
+                Err(Error::NotFound) => return Ok(()),
+                Err(e) => return Err(e),
+            },
+        };
+        self.client.delete_with_name(id, &expected).await
+    }
+    async fn delete_owned(&self, id: &str, boot_id: &str) -> Result<()> {
+        if boot_id.is_empty() {
+            return Err(Error::Other("runtime identity cannot be verified".into()));
+        }
+        self.client
+            .delete_with_name(id, &pod_name_for_boot(boot_id))
+            .await
     }
     fn mark_ready(&self, id: &str) {
         if let Some(exec_id) = self.executors.lock().unwrap().get(id) {
@@ -620,8 +773,16 @@ impl Provider for LiumProvider {
     }
 }
 
+fn valid_id(id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && !id.contains(['/', '?', '#', '\\']) && !id.chars().any(char::is_whitespace)
+}
+
 fn short_id(id: &str) -> &str {
-    &id[..id.len().min(8)]
+    match id.char_indices().nth(8) {
+        Some((idx, _)) => &id[..idx],
+        None => id,
+    }
 }
 
 fn parse_time(raw: Option<&str>) -> GoTime {

@@ -293,12 +293,12 @@ async fn rent_402_stops_immediately_and_cleans_template() {
 }
 
 #[tokio::test]
-async fn uncertain_rent_adopts_newly_created_pod() {
+async fn uncertain_rent_adopts_only_matching_pod() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/executors"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!([exec("exec-1", 0.50, 1200.0),])),
+            ResponseTemplate::new(200).set_body_json(json!([exec("exec-1", 0.50, 1200.0)])),
         )
         .mount(&server)
         .await;
@@ -310,11 +310,10 @@ async fn uncertain_rent_adopts_newly_created_pod() {
             if calls_c.fetch_add(1, Ordering::SeqCst) == 0 {
                 ResponseTemplate::new(200).set_body_json(json!([]))
             } else {
-                ResponseTemplate::new(200).set_body_json(json!([pod_json(
-                    "pod-adopted",
-                    POD_NAME,
-                    json!({"2222": 41000})
-                )]))
+                ResponseTemplate::new(200).set_body_json(json!([
+                    pod_json("pod-other-laptop", "lobo-other999", json!({"2222": 41001})),
+                    pod_json("pod-adopted", "lobo-boot1234", json!({"2222": 41000})),
+                ]))
             }
         })
         .mount(&server)
@@ -332,9 +331,97 @@ async fn uncertain_rent_adopts_newly_created_pod() {
 
     let mut p = LiumProvider::new(Client::with_base("lium-key", &server.uri()), 1.2, "");
     p.adopt_wait = Duration::from_millis(10);
-    let inst = p
-        .rent(&fixture_opts(), CancellationToken::new(), &|_| {})
-        .await
-        .unwrap();
+    let mut o = fixture_opts();
+    o.boot_id = "boot1234567890ab".into();
+    let inst = p.rent(&o, CancellationToken::new(), &|_| {}).await.unwrap();
     assert_eq!(inst.id, "pod-adopted");
+}
+
+#[tokio::test]
+async fn delete_owned_uses_boot_specific_expected_name_and_error_codes_classify() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/pods/p-own"))
+        .and(query_param("expected_name", "lobo-deadbeef"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let p = LiumProvider::new(Client::with_base("lium-key", &server.uri()), 1.2, "");
+    p.delete_owned("p-own", "deadbeef01234567").await.unwrap();
+    assert!(p.delete_owned("p-own", "").await.is_err());
+
+    // 403 insufficient_balance -> NoCredit
+    Mock::given(method("POST"))
+        .and(path("/executors/exec-bal/rent"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_json(json!({"error": {"code": "insufficient_balance"}})),
+        )
+        .mount(&server)
+        .await;
+    let err = p
+        .client
+        .rent("exec-bal", &json!({}), "k1")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::NoCredit));
+
+    // 404 node_not_found -> Rejected (skippable)
+    Mock::given(method("POST"))
+        .and(path("/executors/exec-404/rent"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"error": {"code": "node_not_found"}})),
+        )
+        .mount(&server)
+        .await;
+    let err = p
+        .client
+        .rent("exec-404", &json!({}), "k2")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Rejected(_)));
+
+    // 409 idempotency_outcome_unknown -> Api (uncertain, not Rejected)
+    Mock::given(method("POST"))
+        .and(path("/executors/exec-idem/rent"))
+        .respond_with(
+            ResponseTemplate::new(409)
+                .set_body_json(json!({"error": {"code": "idempotency_outcome_unknown"}})),
+        )
+        .mount(&server)
+        .await;
+    let err = p
+        .client
+        .rent("exec-idem", &json!({}), "k3")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Api(_)));
+
+    // 422 validation_error -> CreateRejected (fatal, stops loop)
+    Mock::given(method("POST"))
+        .and(path("/executors/exec-422/rent"))
+        .respond_with(
+            ResponseTemplate::new(422)
+                .set_body_json(json!({"error": {"code": "validation_error"}})),
+        )
+        .mount(&server)
+        .await;
+    let err = p
+        .client
+        .rent("exec-422", &json!({}), "k4")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::CreateRejected(_)));
+
+    // Redirects are never followed (prevents X-API-Key leak) and secrets are scrubbed.
+    Mock::given(method("GET"))
+        .and(path("/pods"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "https://evil.example/"))
+        .mount(&server)
+        .await;
+    assert!(p.client.list().await.is_err());
+
+    assert_eq!(short_id("αβγδεζηθικ"), "αβγδεζηθ");
+    server.verify().await;
 }

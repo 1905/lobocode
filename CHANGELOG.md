@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased (fork)
+## Unreleased
 
-- A start rents another GPU when the pod's GPU stays above 50 % utilization for 35 s (two agent samples) while the weights download or verify. The model is not loaded then, so the load is someone else's. A Vast RTX 5090 (machine 145858) showed 100 % in every sample while our idle model ran at 17.7 tok/s on prose instead of 102.2. The check runs in the app and needs no new image; load that starts after the download is not detected.
-- Vast: a start no longer rents a machine that did not reach Ready earlier in the same app session (a failed or cancelled start). Earlier, only a replacement within one start skipped the tried offer, so the same machine came back through another offer or on the next start: one host with a stalled image pull was rented on three starts in a row. A machine that reached Ready stays available; an app restart clears the list. The start log names each skipped offer and its machine; when every offer is skipped, the no-capacity error says how many.
-- Settings → Defaults has a `pod image` field (`LOBO_IMAGE`, default `ghcr.io/1905/lobocode:latest-qwen38-q6`) to test other builds. It takes a GHCR tag, resolved to a digest before each start, or a digest. A saved `LOBO_IMAGE_REPO` still works and becomes `LOBO_IMAGE` on the next save.
+- Switch the cloud model to `qwen4-q4` (`huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF`, Unsloth `UD-Q4_K_XL`: 24.72 GB MoE+MTP shard in VRAM + 11.52 GB Engram shard offloaded via `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`), with multi-shard atomic staging/verification, `DEFAULT_LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda-b13537`, and `MTP_DRAFT_MAX=2`. Saved `qwen38-q6` and recognized retired default image tags migrate to `qwen4-q4` / `latest-qwen4-q4`. (Note: publish `ghcr.io/1905/lobocode:latest-qwen4-q4` before releasing the app/CLI.)
+- Add **Lium.io** GPU provider support (`LIUM_API_KEY`, `LOBO_LIUM_MAX_DPH`) across core, CLI wizard, and Mac app settings, with boot-specific pod naming/ownership verification, strict error-code classification, no-redirect API client, secret scrubbing, and accurate non-self-deleting disclosure (`termination_hours` enforces server-side hard expiry; client `Stop`/`lobo down` handles earlier deletion).
+- Remove stale `ssh.sock` before spawning a replacement SSH master after SIGKILL, while refusing to unlink an active master's control socket (PR #4 + review hardening).
+- A start rents another GPU when the pod's GPU stays above 50 % utilization for 35 s (two agent samples) while the weights download or verify, resetting the timer on missing/unrelated observations.
+- Vast and Lium skip hosts that did not reach Ready earlier in the same app session (failed or cancelled starts) until restart, naming each skipped offer/executor in the start log.
+- Settings → Defaults adds a `pod image` field (`LOBO_IMAGE`, default `ghcr.io/1905/lobocode:latest-qwen4-q4`) with strict OCI repository validation; a GHCR tag resolves to a digest before each start, a digest passes through, and legacy `LOBO_IMAGE_REPO` migrates on save.
 
 ## App 0.2.5, image 0.2.6, CLI 0.2.0 — 2026-10-31
 

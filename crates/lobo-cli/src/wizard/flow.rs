@@ -63,10 +63,14 @@ fn flow(p: &mut dyn Prompter, path: &Path, mut s: WizardState) -> PromptResult<W
         &s.api_key,
     )?;
     if s.multi_keys() {
+        let choices = s.configured_provider_options();
+        if !choices.iter().any(|(_, id)| *id == s.provider) {
+            s.provider = choices[0].1.into();
+        }
         s.provider = p.select(
             "3/4 · Provider · Default provider",
             "Multiple provider keys are set. `lobo up --provider …` still overrides this.",
-            &provider_options(),
+            &choices,
             &s.provider,
         )?;
     }

@@ -85,6 +85,9 @@ pub(super) fn validate_selection(
     {
         return Err("LOBO_PROVIDER: want runpod, vast or lium".into());
     }
+    if let Some(v) = set.get("LOBO_IMAGE").filter(|v| !v.trim().is_empty()) {
+        crate::images::ImageRef::parse(v).map_err(|e| format!("LOBO_IMAGE: {e}"))?;
+    }
     Ok(())
 }
 

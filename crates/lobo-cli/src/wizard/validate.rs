@@ -39,6 +39,17 @@ pub fn provider_options() -> Vec<(&'static str, &'static str)> {
     ]
 }
 impl WizardState {
+    pub fn configured_provider_options(&self) -> Vec<(&'static str, &'static str)> {
+        provider_options()
+            .into_iter()
+            .filter(|(_, id)| match *id {
+                "runpod" => !self.runpod_key().is_empty(),
+                "vast" => !self.vast_key().is_empty(),
+                "lium" => !self.lium_key().is_empty(),
+                _ => false,
+            })
+            .collect()
+    }
     pub fn provider_keys(&self, typed: &str) -> Result<(), String> {
         if self.runpod_key().is_empty()
             && self.vast_key().is_empty()
@@ -77,6 +88,16 @@ mod tests {
                 .map(|(_, id)| *id)
                 .collect::<Vec<_>>(),
             ["runpod", "vast", "lium"]
+        );
+        let mut two = WizardState::new(Default::default());
+        two.runpod = "rp".into();
+        two.lium = "lm".into();
+        assert_eq!(
+            two.configured_provider_options()
+                .iter()
+                .map(|(_, id)| *id)
+                .collect::<Vec<_>>(),
+            ["runpod", "lium"]
         );
     }
 }

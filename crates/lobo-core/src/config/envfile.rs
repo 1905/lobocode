@@ -95,9 +95,17 @@ pub fn save(path: &Path, set: &BTreeMap<String, String>) -> Result<()> {
     {
         set.insert("LOBO_MODEL".into(), lobo_proto::DEFAULT_MODEL.into());
     }
+    if !set.contains_key("LOBO_IMAGE")
+        && old
+            .get("LOBO_IMAGE")
+            .is_some_and(|v| crate::images::is_retired_default_image(v))
+    {
+        set.insert("LOBO_IMAGE".into(), crate::images::default_image());
+    }
     // The same applies to the legacy image repository: it becomes LOBO_IMAGE.
+    let has_nonempty_old_image = old.get("LOBO_IMAGE").is_some_and(|v| !v.trim().is_empty());
     if old.contains_key("LOBO_IMAGE_REPO") && !set.contains_key("LOBO_IMAGE_REPO") {
-        if !set.contains_key("LOBO_IMAGE") && !old.contains_key("LOBO_IMAGE") {
+        if !set.contains_key("LOBO_IMAGE") && !has_nonempty_old_image {
             set.insert(
                 "LOBO_IMAGE".into(),
                 super::Laptop::from_values(&old).image(),
@@ -226,6 +234,20 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&p).unwrap(),
             "LOBO_IMAGE_REPO=other/repo\n"
+        );
+        // Empty LOBO_IMAGE= alongside LOBO_IMAGE_REPO must still preserve effective image.
+        std::fs::write(&p, "LOBO_IMAGE=\nLOBO_IMAGE_REPO=sandquattro/lobocode\n").unwrap();
+        save(&p, &ctx).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "LOBO_IMAGE=ghcr.io/sandquattro/lobocode:latest-qwen4-q4\nLOBO_CTX=32768\n"
+        );
+        // Saved retired default tag migrates on save.
+        std::fs::write(&p, "LOBO_IMAGE=ghcr.io/1905/lobocode:latest-qwen38-q6\n").unwrap();
+        save(&p, &ctx).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "LOBO_IMAGE=ghcr.io/1905/lobocode:latest-qwen4-q4\nLOBO_CTX=32768\n"
         );
     }
     #[test]

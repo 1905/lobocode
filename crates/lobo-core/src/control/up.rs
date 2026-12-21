@@ -823,6 +823,8 @@ async fn boot(
                     return Ok(Boot::retry(reason));
                 }
             }
+        } else {
+            gpu_busy_since = None;
         }
         let phase = if let Some(s) = &status {
             seen = true;

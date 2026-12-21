@@ -109,6 +109,9 @@ impl Laptop {
     pub fn image(&self) -> String {
         let image = self.image.trim();
         if !image.is_empty() {
+            if crate::images::is_retired_default_image(image) {
+                return crate::images::default_image();
+            }
             return image.to_owned();
         }
         let repo = self.image_repo.trim().to_lowercase();

@@ -11,6 +11,17 @@ const ACCEPT: &str = "application/vnd.oci.image.manifest.v1+json, application/vn
 pub fn default_image() -> String {
     format!("ghcr.io/{REPOSITORY}:latest-{}", lobo_proto::DEFAULT_MODEL)
 }
+
+/// Default GHCR tags from retired single-model releases; migrated on read/save.
+pub fn is_retired_default_image(image: &str) -> bool {
+    let lower = image.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "ghcr.io/1905/lobocode:latest-qwen38-q6"
+            | "ghcr.io/1905/lobocode:latest-q6"
+            | "ghcr.io/1905/lobocode:latest-q8"
+    )
+}
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reference {
     Tag(String),
@@ -51,10 +62,14 @@ impl ImageRef {
             (repository, Reference::Tag(tag.to_owned()))
         };
         let repository = repository.to_lowercase();
+        let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
         let name_ok = |p: &str| {
-            !p.is_empty()
-                && p.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
+            let b = p.as_bytes();
+            !b.is_empty()
+                && is_alnum(b[0])
+                && is_alnum(b[b.len() - 1])
+                && !p.contains("..")
+                && b.iter().all(|&c| is_alnum(c) || b"._-".contains(&c))
         };
         if repository.split('/').count() < 2 || !repository.split('/').all(name_ok) {
             return Err(bad());
@@ -400,5 +415,24 @@ mod tests {
             err.contains("HTTP 404") && err.contains("no GPU was rented"),
             "{err}"
         );
+    }
+    #[test]
+    fn rejects_malformed_oci_repository_components() {
+        for bad in [
+            "ghcr.io/../lobocode:latest",
+            "ghcr.io/./lobocode:latest",
+            "ghcr.io/-owner/lobocode:latest",
+            "ghcr.io/owner/lobocode-:latest",
+            "ghcr.io/owner/a..b:latest",
+            "ghcr.io/owner/lobocode@sha256:short",
+        ] {
+            assert!(ImageRef::parse(bad).is_err(), "{bad} should fail");
+        }
+        assert!(is_retired_default_image(
+            "ghcr.io/1905/lobocode:latest-qwen38-q6"
+        ));
+        assert!(!is_retired_default_image(
+            "ghcr.io/sandquattro/lobocode:latest-qwen38-q6"
+        ));
     }
 }

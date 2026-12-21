@@ -9,6 +9,6 @@
   <p class="small dim selectable">
     {panel.config?.path ?? '~/.config/lobo/config.env'}
   </p>
-  <p class="small dim">needs a provider key (RunPod or Vast).</p>
+  <p class="small dim">needs a provider key (RunPod, Vast, or Lium).</p>
   <BracketButton label="SETUP" tone="amber" wide onclick={setup} />
 </section>

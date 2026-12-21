@@ -456,7 +456,7 @@ def self_test():
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     secret = "fake-secret-must-not-appear"
-    alias = "qwen3.8-27b-abliterated-q6"
+    alias = "qwen4-35b-a3b-abliterated-q4"
 
     class FakeRuntime:
         pid, boot, model, start = 123, "fake-boot", "qwen4-q4", 123456

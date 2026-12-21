@@ -227,6 +227,8 @@ impl Runner {
                 let mut s = self.state.lock().unwrap();
                 if p.verifying && s.status.stage == Stage::Download {
                     Self::change_stage(&mut s, Stage::Verify, String::new());
+                } else if !p.verifying && s.status.stage == Stage::Verify {
+                    Self::change_stage(&mut s, Stage::Download, String::new());
                 }
                 if !p.source.is_empty() {
                     s.status.timings.download_source = p.source.clone();

@@ -13,7 +13,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -545,6 +545,50 @@ async fn reconnect(
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
 }
+async fn master_alive(root: &Path) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("ssh")
+                .current_dir(root)
+                .args(["-F", "/dev/null", "-S", SOCKET, "-O", "check", "lobo-owned"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status(),
+        )
+        .await,
+        Ok(Ok(s)) if s.success()
+    )
+}
+async fn remove_stale_socket(root: &Path) -> Result<()> {
+    let path = root.join(SOCKET);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if !meta.file_type().is_socket() {
+        return Err(Error::Other(format!(
+            "cloud SSH control path {} is not a socket",
+            path.display()
+        )));
+    }
+    if master_alive(root).await {
+        close_master(root).await;
+        if master_alive(root).await {
+            return Err(Error::Other(
+                "existing SSH master is still running on ssh.sock".into(),
+            ));
+        }
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
 async fn connection_attempt(
     root: &Path,
     s: &Desired,
@@ -559,9 +603,9 @@ async fn connection_attempt(
         .truncate(true)
         .mode(0o600)
         .open(&log_path)?;
-    // No master of this helper runs here. A master killed without `-O exit`
-    // leaves its socket, and the next `ssh -M` would then disable multiplexing.
-    let _ = fs::remove_file(root.join(SOCKET));
+    // A master killed without `-O exit` leaves a stale socket, which would
+    // make the next `ssh -M` disable multiplexing. Never unlink a live master.
+    remove_stale_socket(root).await?;
     let mut child = ssh_command(root, s, &i)?.stderr(log).spawn()?;
     health(root, s, "connecting to cloud", false)?;
     let result = async {

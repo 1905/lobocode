@@ -140,7 +140,7 @@ def self_test():
     from io import StringIO
 
     bounded.self_test()
-    alias, secret = "qwen3.8-27b-abliterated-q6", "fake-secret-private"
+    alias, secret = "qwen4-35b-a3b-abliterated-q4", "fake-secret-private"
     cases = {"ok": (None, 1), "wrong_answer": (None, 1),
              "context": ("diagnostic_context_mismatch", 0),
              "model": ("diagnostic_model_mismatch", 0),

@@ -441,19 +441,25 @@ def hf_sha(repo, name):
 
 def stage(pod, need_draft):
     files = [(MODEL["file"], f"https://huggingface.co/{MODEL['repo']}/resolve/main/{MODEL['file']}", MODEL["sha256"])]
+    for extra in MODEL.get("extra_files") or []:
+        files.append((extra["file"], f"https://huggingface.co/{MODEL['repo']}/resolve/main/{extra['file']}", extra["sha256"]))
     if need_draft:
         files.append((DRAFT_FILE, f"https://huggingface.co/{DRAFT_REPO}/resolve/main/{DRAFT_FILE}",
                       hf_sha(DRAFT_REPO, DRAFT_FILE)))
     script = ["set -e", "command -v aria2c >/dev/null || (apt-get update -qq && "
               "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq aria2 >/dev/null)", "mkdir -p /models"]
     for name, url, _ in files:
-        script.append(f"[ -f /models/{name}.ok ] || (aria2c -q -x16 -s16 -k64M -d /models -o {shlex.quote(name)} "
-                      f"{shlex.quote(url)} && sha256sum /models/{name} | cut -d' ' -f1 > /models/{name}.ok)")
-        script.append(f"echo {name} $(cat /models/{name}.ok)")
-    got = dict(line.split() for line in pod.sh("\n".join(script), timeout=5400).split("\n") if line.strip())
+        parent = os.path.dirname(f"/models/{name}")
+        q_dst = shlex.quote(f"/models/{name}")
+        q_ok = shlex.quote(f"/models/{name}.ok")
+        script.append(f"mkdir -p {shlex.quote(parent)}")
+        script.append(f"[ -f {q_ok} ] || (aria2c -q -x16 -s16 -k64M -d /models -o {shlex.quote(name)} "
+                      f"{shlex.quote(url)} && sha256sum {q_dst} | cut -d' ' -f1 > {q_ok})")
+        script.append(f"echo {shlex.quote(name)} $(cat {q_ok})")
+    got = dict(line.split(None, 1) for line in pod.sh("\n".join(script), timeout=5400).split("\n") if line.strip())
     for name, _, sha in files:
         if got.get(name) != sha:
-            pod.sh(f"rm -f /models/{name}.ok")
+            pod.sh(f"rm -f {shlex.quote(f'/models/{name}.ok')}")
             raise RuntimeError(f"{name}: sha256 {got.get(name)} != {sha}")
 
 

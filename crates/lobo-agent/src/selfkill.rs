@@ -8,12 +8,23 @@ use tokio_util::sync::CancellationToken;
 pub trait PodApi: Send + Sync {
     async fn terminate(&self) -> Result<()>;
     async fn gone(&self) -> Result<bool>;
+    fn self_deletes(&self) -> bool {
+        true
+    }
 }
 pub struct RetryKiller {
     pub api: Arc<dyn PodApi>,
 }
 impl RetryKiller {
     pub async fn kill_self(&self, cancel: CancellationToken) -> Result<()> {
+        if !self.api.self_deletes() {
+            let _ = self.api.terminate().await;
+            tracing::warn!(
+                service = "lobo-agent",
+                "provider does not support in-pod self-deletion; stopping agent only (pod stays billed until client stops it or server expiry elapses)"
+            );
+            return Ok(());
+        }
         let mut backoff = Duration::from_secs(2);
         for attempt in 1.. {
             let result = tokio::select! {
@@ -163,19 +174,22 @@ impl PodApi for VastSelf {
 }
 /// Lium does not inject a pod-scoped delete credential into containers and
 /// account keys never enter the pod. Hard lifetime is enforced server-side via
-/// `termination_hours`, and the client deletes pods that fail during boot.
+/// `termination_hours`, and the client must delete the pod to stop billing.
 pub struct LiumSelf;
 #[async_trait]
 impl PodApi for LiumSelf {
     async fn terminate(&self) -> Result<()> {
-        tracing::info!(
+        tracing::warn!(
             service = "lobo-agent",
-            "lium has no in-pod delete credential; stopping agent (server termination_hours active)"
+            "lium has no in-pod delete credential; stopping agent only (server termination_hours remains active until client deletes pod)"
         );
         Ok(())
     }
     async fn gone(&self) -> Result<bool> {
-        Ok(true)
+        Ok(false)
+    }
+    fn self_deletes(&self) -> bool {
+        false
     }
 }
 pub fn self_api(

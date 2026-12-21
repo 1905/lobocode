@@ -14,8 +14,9 @@ terminate() {
       code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/") || return 1
       [ "$code" = 200 ] || [ "$code" = 404 ] ;;
     lium)
-      # Lium enforces termination_hours server-side; no account key enters the pod.
-      return 0 ;;
+      # Lium has no in-pod delete credential; client must delete pod to stop billing before termination_hours.
+      echo "lium: no in-pod delete credential; stopping container only (client cleanup or server termination_hours required)" >&2
+      return 2 ;;
     *) return 1 ;;
   esac
 }
@@ -24,8 +25,13 @@ die() {
   set +e
   echo "lobo image startup failed, terminating instance" >&2
   for ((i=1; i<=30; i++)); do
-    if terminate; then
+    terminate
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
       echo "lobo instance termination accepted" >&2
+      exit 1
+    elif [ "$rc" -eq 2 ]; then
+      echo "lobo instance cannot self-terminate on ${LOBO_PROVIDER:-unknown}; client cleanup required" >&2
       exit 1
     fi
     if [ "$i" -lt 30 ]; then sleep 20; fi

@@ -309,126 +309,150 @@ impl Download for MultiFileDownload {
         let overall_start = Instant::now();
         let mut completed_bytes: i64 = 0;
         let last_source = Mutex::new(String::new());
-        let mut deferred_verify = Vec::new();
-        for f in &self.files {
-            if let Some(parent) = f.dst.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            let verify_inline = f.urls.len() > 1 && f.chunk_sha.is_empty();
-            if f.chunk_sha.is_empty() && !verify_inline {
-                deferred_verify.push(f);
-            }
-            let base = completed_bytes;
-            let last_source = &last_source;
-            download_any(
-                &cancel,
-                &f.urls,
-                |i, url| {
-                    let cancel = &cancel;
-                    async move {
-                        let source = (f.make_source)(&url)?;
-                        let child = cancel.child_token();
-                        let _guard = child.clone().drop_guard();
-                        let start = Instant::now();
-                        let redacted = redact_url(&url);
-                        let gate = Mutex::new(SlowGate::new(
-                            self.slow_check_after,
-                            self.min_mbps,
-                            redacted.clone(),
-                        ));
-                        let cause = Mutex::new(None);
-                        let received = Arc::new(AtomicI64::new(0));
-                        let progress = |mut dp: DownloadProgress| {
-                            if i > 0 {
-                                dp.source = redacted.clone();
-                                *last_source.lock().unwrap() = redacted.clone();
-                            }
-                            let bytes = dp.bytes.max(received.load(Ordering::Relaxed));
-                            let agg_bytes = (base + dp.bytes).min(total_bytes);
-                            let mut reported = dp;
-                            reported.bytes = agg_bytes;
-                            reported.total = total_bytes;
-                            // Reserve the final bytes==total completion event until every shard is done.
-                            if reported.bytes == total_bytes && !reported.verifying {
-                                reported.bytes = total_bytes.saturating_sub(1);
-                            }
-                            on_progress(reported);
-                            if let Some(error) =
-                                gate.lock().unwrap().observe(start.elapsed(), bytes)
-                            {
-                                *cause.lock().unwrap() = Some(error);
-                                child.cancel();
-                            }
-                        };
-                        let result = if verify_inline {
-                            crate::download::download_parallel_counted(
-                                child.clone(),
-                                source.as_ref(),
-                                &f.dst,
-                                f.size,
-                                &f.sha,
-                                &f.chunk_sha,
-                                self.conns_for(&url),
-                                received.clone(),
-                                Some(&progress),
-                            )
-                            .await
-                        } else {
-                            crate::download::download_parallel_unverified(
-                                child.clone(),
-                                source.as_ref(),
-                                &f.dst,
-                                f.size,
-                                &f.sha,
-                                &f.chunk_sha,
-                                self.conns_for(&url),
-                                received.clone(),
-                                Some(&progress),
-                            )
-                            .await
-                        };
-                        if cancel.is_cancelled() {
-                            return Err(Error::Cancelled);
-                        }
-                        if let Some(error) = cause.into_inner().unwrap() {
-                            return Err(Error::msg(error));
-                        }
-                        result
-                    }
-                },
-                |error, next| {
-                    tracing::warn!(service="lobo-agent", error=%error, next=%redact_url(next), "source failed, switching");
-                },
-            )
-            .await?;
-            completed_bytes += f.size;
-        }
-        let download_mbps =
-            total_bytes as f64 / overall_start.elapsed().as_secs_f64().max(1e-9) / 1e6;
-        if !deferred_verify.is_empty() {
-            let verify_total: i64 = deferred_verify.iter().map(|f| f.size).sum();
-            let mut verified_base: i64 = 0;
-            for f in deferred_verify {
-                let base = verified_base;
-                let progress = |mut dp: DownloadProgress| {
-                    dp.bytes = (base + dp.bytes).min(verify_total);
-                    dp.total = verify_total;
-                    on_progress(dp);
-                };
-                let got =
-                    crate::download::hash_file(cancel.clone(), &f.dst, f.size, Some(&progress))
-                        .await?;
-                if got != f.sha {
-                    tokio::fs::rename(&f.dst, format!("{}.bad", f.dst.display())).await?;
-                    return Err(Error::msg(format!(
-                        "download {}: sha256 {got}, want {}",
-                        f.dst.display(),
-                        f.sha
-                    )));
+        let mut deferred_verify: Vec<(&FileDownload, PathBuf)> = Vec::new();
+        let mut staged: Vec<(PathBuf, &PathBuf)> = Vec::new();
+        let run_result: Result<f64> = async {
+            for f in &self.files {
+                if let Some(parent) = f.dst.parent() {
+                    tokio::fs::create_dir_all(parent).await?;
                 }
-                verified_base += f.size;
+                let part = PathBuf::from(format!("{}.part", f.dst.display()));
+                staged.push((part.clone(), &f.dst));
+                let verify_inline = f.urls.len() > 1 && f.chunk_sha.is_empty();
+                if f.chunk_sha.is_empty() && !verify_inline {
+                    deferred_verify.push((f, part.clone()));
+                }
+                let base = completed_bytes;
+                let last_source = &last_source;
+                let part_ref = &part;
+                download_any(
+                    &cancel,
+                    &f.urls,
+                    |i, url| {
+                        let cancel = &cancel;
+                        async move {
+                            let source = (f.make_source)(&url)?;
+                            let child = cancel.child_token();
+                            let _guard = child.clone().drop_guard();
+                            let start = Instant::now();
+                            let redacted = redact_url(&url);
+                            let gate = Mutex::new(SlowGate::new(
+                                self.slow_check_after,
+                                self.min_mbps,
+                                redacted.clone(),
+                            ));
+                            let cause = Mutex::new(None);
+                            let received = Arc::new(AtomicI64::new(0));
+                            let progress = |mut dp: DownloadProgress| {
+                                if i > 0 {
+                                    dp.source = redacted.clone();
+                                    *last_source.lock().unwrap() = redacted.clone();
+                                }
+                                let bytes = dp.bytes.max(received.load(Ordering::Relaxed));
+                                let agg_bytes = (base + dp.bytes).min(total_bytes);
+                                let mut reported = dp;
+                                reported.bytes = agg_bytes;
+                                reported.total = total_bytes;
+                                // Reserve the final bytes==total completion event until every shard is done.
+                                if reported.bytes == total_bytes && !reported.verifying {
+                                    reported.bytes = total_bytes.saturating_sub(1);
+                                }
+                                on_progress(reported.clone());
+                                if !reported.verifying
+                                    && let Some(error) =
+                                        gate.lock().unwrap().observe(start.elapsed(), bytes)
+                                {
+                                    *cause.lock().unwrap() = Some(error);
+                                    child.cancel();
+                                }
+                            };
+                            let result = if verify_inline {
+                                crate::download::download_parallel_counted(
+                                    child.clone(),
+                                    source.as_ref(),
+                                    part_ref,
+                                    f.size,
+                                    &f.sha,
+                                    &f.chunk_sha,
+                                    self.conns_for(&url),
+                                    received.clone(),
+                                    Some(&progress),
+                                )
+                                .await
+                            } else {
+                                crate::download::download_parallel_unverified(
+                                    child.clone(),
+                                    source.as_ref(),
+                                    part_ref,
+                                    f.size,
+                                    &f.sha,
+                                    &f.chunk_sha,
+                                    self.conns_for(&url),
+                                    received.clone(),
+                                    Some(&progress),
+                                )
+                                .await
+                            };
+                            if cancel.is_cancelled() {
+                                return Err(Error::Cancelled);
+                            }
+                            if let Some(error) = cause.into_inner().unwrap() {
+                                return Err(Error::msg(error));
+                            }
+                            result
+                        }
+                    },
+                    |error, next| {
+                        tracing::warn!(service="lobo-agent", error=%error, next=%redact_url(next), "source failed, switching");
+                    },
+                )
+                .await?;
+                completed_bytes += f.size;
             }
+            let download_mbps =
+                total_bytes as f64 / overall_start.elapsed().as_secs_f64().max(1e-9) / 1e6;
+            if !deferred_verify.is_empty() {
+                let verify_total: i64 = deferred_verify.iter().map(|(f, _)| f.size).sum();
+                let mut verified_base: i64 = 0;
+                for (f, part) in &deferred_verify {
+                    let base = verified_base;
+                    let progress = |mut dp: DownloadProgress| {
+                        dp.bytes = (base + dp.bytes).min(verify_total);
+                        dp.total = verify_total;
+                        on_progress(dp);
+                    };
+                    let got = crate::download::hash_file(
+                        cancel.clone(),
+                        part,
+                        f.size,
+                        Some(&progress),
+                    )
+                    .await?;
+                    if got != f.sha {
+                        return Err(Error::msg(format!(
+                            "download {}: sha256 {got}, want {}",
+                            f.dst.display(),
+                            f.sha
+                        )));
+                    }
+                    verified_base += f.size;
+                }
+            }
+            for (part, dst) in &staged {
+                tokio::fs::rename(part, dst).await?;
+            }
+            Ok(download_mbps)
         }
+        .await;
+        let download_mbps = match run_result {
+            Ok(mbps) => mbps,
+            Err(e) => {
+                for (part, _) in &staged {
+                    let _ = tokio::fs::remove_file(part).await;
+                }
+                return Err(e);
+            }
+        };
         on_progress(DownloadProgress {
             bytes: total_bytes,
             total: total_bytes,
