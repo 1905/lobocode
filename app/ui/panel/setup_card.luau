@@ -37,7 +37,7 @@ return function(props: Props): Node
 			wrap = true,
 		},
 		ui.text {
-			"needs a provider key (RunPod or Vast).",
+			"needs a provider key (RunPod, Vast, or Lium).",
 			literal = true,
 			text_size = theme.size.sm,
 			color = theme.dim,
