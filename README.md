@@ -1,3 +1,18 @@
+# lobocode (Sunset — Moved to [Icepick](https://github.com/1905/icepick))
+
+> **This repository is archived and no longer maintained.**
+>
+> Development has moved to **[Icepick](https://github.com/1905/icepick)** — a ground-up native Rust/GPUI desktop app, CLI, and custom `llama.cpp` CUDA engine for macOS, Linux, and Windows (MIT License).
+>
+> - **Repository:** [github.com/1905/icepick](https://github.com/1905/icepick)
+> - **Downloads:** [github.com/1905/icepick/releases](https://github.com/1905/icepick/releases)
+> - **Homebrew:** `brew install --cask 1905/tap/icepick` (or `brew install 1905/tap/icepick` for CLI)
+
+---
+
+<details>
+<summary>Original archived README</summary>
+
 # lobocode
 
 Run **Qwen4-35B-A3B abliterated** (huihui-ai, Unsloth `UD-Q4_K_XL`) on a rented RunPod, Vast or Lium GPU from the standalone Mac app. Get an OpenAI-compatible API through a private SSH connection. Local inference is not supported.
@@ -213,3 +228,5 @@ App releases use an `app-vX.Y.Z` tag at the exact tested `master` commit. Run wo
 CLI releases require separate authorization. A CLI release uses a `vX.Y.Z` tag. Build the two macOS archives on Air and the two static Linux musl archives on Feesh (`cargo zigbuild`). Publish them with `checksums.txt`, then update `lobo.rb` in `1905/homebrew-tap`. GitHub Actions and goreleaser publishing are not used. Image publication is separate from normal app startup. End users always resolve the current public image at each new start.
 
 Maintainers must make the `1905/lobocode` container package public before release acceptance. New GHCR packages default to private. The anonymous-access check deliberately fails until visibility is public. End users do not need a GitHub account or registry credentials. See [GitHub's container registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+</details>
