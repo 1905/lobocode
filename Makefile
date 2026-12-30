@@ -41,53 +41,53 @@ release: build-lobo
 e2e: build-lobo
 	go test -tags e2e -count=1 -v -timeout 30m ./e2e/
 
-# Native Rust app. The pinned Tauri CLI comes from app/ui/package.json.
+# Native Rust app.
 MAC_APP := $(BIN)/lobocode.app
-APP_MANIFEST := app/src-tauri/Cargo.toml
-APP_VERSION := $(shell v='$(patsubst v%,%,$(VERSION))'; if echo "$$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$'; then echo "$$v"; else echo 0.0.0-dev; fi)
+APP_MANIFEST := app/Cargo.toml
+ZGX_REV := e3f35a5462144d07e6dd99af360f28a87c8d1b31
+LUAU_LSP_VERSION := 1.70.1
+ZGX := app/.tools/bin/zgx
+LUAU_LSP_BIN := $(abspath app/.tools/bin/luau-lsp)
+
 mac:
-	pnpm -C app/ui install --frozen-lockfile
-	pnpm -C app/ui build
-	cd app && LOBO_VERSION=$(VERSION) LOBO_COMMIT=$(COMMIT) LOBO_DATE=$(DATE) ui/node_modules/.bin/tauri build --ci --bundles app --config '{"version":"$(APP_VERSION)"}' -- --locked
-	if [ -d $(MAC_APP) ]; then mkdir -p /tmp/trash && mv $(MAC_APP) /tmp/trash/lobocode.app.$$(date +%s); fi
-	mkdir -p $(BIN)
-	cp -R app/src-tauri/target/release/bundle/macos/lobocode.app $(MAC_APP)
+	if [ -e "$(MAC_APP)" ]; then mkdir -p /tmp/trash && mv "$(MAC_APP)" "/tmp/trash/lobocode.app.$$(date +%s)"; fi
+	mkdir -p "$(BIN)"
+	LOBO_VERSION=$(VERSION) LOBO_COMMIT=$(COMMIT) LOBO_DATE=$(DATE) app/macos/build-app.sh "$(MAC_APP)"
 	@echo "built $(MAC_APP)"
 
-.PHONY: app-test app-lint app-icons app-fixtures app-render app-e2e-build app-e2e
+.PHONY: zgx-tools app-test app-lint app-icons app-fixtures
+zgx-tools:
+	@test -x app/.tools/bin/zgx || (cd app && LUAU_CXXFLAGS=-DNDEBUG cargo install --locked --git https://github.com/zeronsh/zgx --rev $(ZGX_REV) zgx-script --bin zgx --features inspect --root .tools)
+	@if [ "$$(app/.tools/bin/luau-lsp --version 2>/dev/null)" != "luau-lsp $(LUAU_LSP_VERSION)" ] && \
+		[ "$$(app/.tools/bin/luau-lsp --version 2>/dev/null)" != "$(LUAU_LSP_VERSION)" ]; then \
+		case "$$(uname -s)-$$(uname -m)" in \
+			Darwin-arm64|Darwin-x86_64) asset=luau-lsp-macos.zip ;; \
+			Linux-x86_64) asset=luau-lsp-linux-x86_64.zip ;; \
+			Linux-aarch64) asset=luau-lsp-linux-arm64.zip ;; \
+			*) echo "zgx-tools: no luau-lsp build for $$(uname -s)-$$(uname -m)"; exit 1 ;; \
+		esac; \
+		tmp=$$(mktemp -d) && \
+		curl -fsSL -o "$$tmp/lsp.zip" https://github.com/JohnnyMorganz/luau-lsp/releases/download/$(LUAU_LSP_VERSION)/$$asset && \
+		mkdir -p app/.tools/bin && unzip -oq "$$tmp/lsp.zip" luau-lsp -d app/.tools/bin && \
+		chmod +x app/.tools/bin/luau-lsp && rm -rf "$$tmp"; \
+	fi
+
 app-test:
 	cargo test --locked --manifest-path $(APP_MANIFEST)
-	pnpm -C app/ui test
+	$(ZGX) test app/ui
 
 app-lint:
 	cargo fmt --manifest-path $(APP_MANIFEST) --all --check
 	cargo clippy --locked --manifest-path $(APP_MANIFEST) --all-targets -- -D warnings
-	pnpm -C app/ui check
-	pnpm -C app/ui format:check
+	LUAU_LSP=$(LUAU_LSP_BIN) $(ZGX) check app/ui
+	$(ZGX) lint app/ui
 
 app-fixtures:
 	cargo run --locked --manifest-path $(APP_MANIFEST) --example generate_ui
 
 app-icons:
 	cargo run --locked --manifest-path $(APP_MANIFEST) --example render_icons -- bin/app-renders
-	app/ui/node_modules/.bin/tauri icon bin/app-renders/icon_1024.png -o bin/app-renders/icons
-	cp bin/app-renders/icons/icon.png bin/app-renders/icons/icon.icns app/src-tauri/icons/
-
-app-render: app-icons app-fixtures
-	mkdir -p app/ui/public/tray
-	cp bin/app-renders/tray_*.png app/ui/public/tray/
-	@echo "run: pnpm -C app/ui dev, open http://localhost:5173/?view=render"
-
-# Test-only native driver and isolated bundle identifier. Normal mac builds omit both.
-app-e2e-build:
-	pnpm -C app/ui install --frozen-lockfile
-	pnpm -C app/e2e install --frozen-lockfile
-	VITE_LOBO_E2E=1 pnpm -C app/ui build
-	cd app && ui/node_modules/.bin/tauri build --ci --debug --features e2e --bundles app --config e2e/tauri.conf.json -- --locked
-
-app-e2e: app-e2e-build
-	python3 tools/native_app_e2e.py --setup-only
-	python3 tools/native_app_e2e.py --legacy-config
+	python3 macos/make_icns.py bin/app-renders/icon_1024.png app/macos/lobocode.icns
 
 # Fake-only cloud HTTP, exact prompt, and saved ownership checks. No inference.
 .PHONY: cloud-probe-test
@@ -97,23 +97,23 @@ cloud-probe-test:
 # Drag-to-install disk image: lobocode.app next to an Applications shortcut. Unsigned (ad-hoc).
 DMG := $(BIN)/lobocode.dmg
 dmg: mac
-	if [ -d $(BIN)/dmg ]; then mkdir -p /tmp/trash && mv $(BIN)/dmg /tmp/trash/lobocode-dmg.$$(date +%s); fi
-	if [ -f $(DMG) ]; then mkdir -p /tmp/trash && mv $(DMG) /tmp/trash/lobocode.dmg.$$(date +%s); fi
-	mkdir -p $(BIN)/dmg
-	cp -R $(MAC_APP) $(BIN)/dmg/lobocode.app
-	ln -s /Applications $(BIN)/dmg/Applications
-	hdiutil create -volname lobocode -srcfolder $(BIN)/dmg -ov -format UDZO $(DMG) >/dev/null
+	if [ -d "$(BIN)/dmg" ]; then mkdir -p /tmp/trash && mv "$(BIN)/dmg" "/tmp/trash/lobocode-dmg.$$(date +%s)"; fi
+	if [ -f "$(DMG)" ]; then mkdir -p /tmp/trash && mv "$(DMG)" "/tmp/trash/lobocode.dmg.$$(date +%s)"; fi
+	mkdir -p "$(BIN)/dmg"
+	cp -R "$(MAC_APP)" "$(BIN)/dmg/lobocode.app"
+	ln -s /Applications "$(BIN)/dmg/Applications"
+	hdiutil create -volname lobocode -srcfolder "$(BIN)/dmg" -ov -format UDZO "$(DMG)" >/dev/null
 	@echo "built $(DMG)"
 
 # /Applications when writable (admin users), else ~/Applications.
-APP_DIR := $(shell test -w /Applications && echo /Applications || echo $(HOME)/Applications)
+APP_DIR := $(shell test -w /Applications && echo /Applications || echo "$(HOME)/Applications")
 install-mac: mac
-	mkdir -p $(APP_DIR)
-	if [ -d $(APP_DIR)/lobocode.app ]; then mkdir -p /tmp/trash && mv $(APP_DIR)/lobocode.app /tmp/trash/lobocode.app.installed.$$(date +%s); fi
-	cp -R $(MAC_APP) $(APP_DIR)/lobocode.app
+	mkdir -p "$(APP_DIR)"
+	if [ -d "$(APP_DIR)/lobocode.app" ]; then mkdir -p /tmp/trash && mv "$(APP_DIR)/lobocode.app" "/tmp/trash/lobocode.app.installed.$$(date +%s)"; fi
+	cp -R "$(MAC_APP)" "$(APP_DIR)/lobocode.app"
 	@echo "installed $(APP_DIR)/lobocode.app: open it once, it lives in the menu bar"
 
-.PHONY: rust-build rust-test rust-lint proto-fixtures proto-ts
+.PHONY: rust-build rust-test rust-lint proto-fixtures
 rust-build:
 	cargo build --workspace --locked
 
@@ -126,9 +126,6 @@ rust-lint:
 
 proto-fixtures:
 	go run ./tools/protofixtures crates/lobo-proto/fixtures
-
-proto-ts:
-	cargo test --locked -p lobo-proto export_bindings
 
 .PHONY: rust-agent
 rust-agent:

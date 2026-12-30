@@ -1,0 +1,15 @@
+pub mod backend;
+pub mod commands;
+pub mod controller;
+pub mod diagnostics;
+pub mod fmt;
+pub mod host;
+pub mod icons;
+mod macos;
+pub mod notify;
+mod opencode;
+pub mod prefs;
+pub mod protocol;
+pub mod store;
+pub mod tray;
+pub mod types;
